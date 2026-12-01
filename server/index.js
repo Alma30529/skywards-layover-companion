@@ -6,6 +6,7 @@ const app = express()
 // Local dev origins, plus any origins listed in CORS_ORIGIN (comma-separated), e.g. the Vercel site
 const extraOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean)
 app.use(cors({ origin: [/^http:\/\/localhost:\d+$/, /^http:\/\/127\.0\.0\.1:\d+$/, ...extraOrigins] }))
+app.use('/webhook', require('./routes/Webhook')) // must stay above express.json()
 app.use(express.json())
 
 app.get('/health', (req, res) => res.json({ ok: true }))
