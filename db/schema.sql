@@ -15,6 +15,7 @@ CREATE TABLE users (
   password_hash   TEXT NOT NULL,
   role            TEXT NOT NULL CHECK (role IN ('passenger','admin')),
   skywards_number TEXT UNIQUE REFERENCES skywards_records(skywards_number),
+  mobile_number   TEXT CONSTRAINT users_mobile_format CHECK (mobile_number IS NULL OR mobile_number ~ '^\+[1-9][0-9]{7,14}$'),
   created_at      TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
