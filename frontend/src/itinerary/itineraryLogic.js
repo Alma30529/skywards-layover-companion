@@ -90,6 +90,19 @@ export function removeActivity(itinerary, activity) {
   return itinerary.filter((item) => item.id !== activity.id);
 }
 
+// NFR3: rebuild a saved itinerary from the saved activity ids
+// an id that is unknown, repeated or no longer fits is skipped
+export function rebuildItinerary(savedIds, activities, usableTime) {
+  let itinerary = [];
+  for (const id of savedIds || []) {
+    const activity = activities.find((item) => item.id === id);
+    if (activity) {
+      itinerary = addActivity(itinerary, activity, usableTime);
+    }
+  }
+  return itinerary;
+}
+
 // FR2.5: be back at the gate 90 minutes before departure
 export function getBackAtGateTime(departureTime) {
   return new Date(departureTime.getTime() - DEPARTURE_BUFFER * 60 * 1000);

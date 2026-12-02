@@ -9,6 +9,7 @@ import {
   canAdd,
   addActivity,
   removeActivity,
+  rebuildItinerary,
   getBackAtGateTime,
   formatTime,
   formatMinutes,
@@ -23,10 +24,14 @@ function ItineraryScreen({
   departureTime = "2026-12-01 13:45",
   activities = seedActivities,
   initialCategories = [],
+  initialItineraryIds = [],
+  onItineraryChange,
   onProceed,
 }) {
   const [categories, setCategories] = useState(initialCategories);
-  const [itinerary, setItinerary] = useState([]);
+  const [itinerary, setItinerary] = useState(() =>
+    rebuildItinerary(initialItineraryIds, activities, usableTime)
+  );
   const [airportOnly, setAirportOnly] = useState(false);
 
   // only the interests picked on the layover screen are shown here
@@ -50,12 +55,25 @@ function ItineraryScreen({
     }
   }
 
+  function changeItinerary(newItinerary) {
+    setItinerary(newItinerary);
+    if (onItineraryChange) {
+      onItineraryChange(newItinerary.map((activity) => activity.id));
+    }
+  }
+
   function handleAdd(activity) {
-    setItinerary(addActivity(itinerary, activity, usableTime));
+    changeItinerary(addActivity(itinerary, activity, usableTime));
   }
 
   function handleRemove(activity) {
-    setItinerary(removeActivity(itinerary, activity));
+    changeItinerary(removeActivity(itinerary, activity));
+  }
+
+  function handleProceed() {
+    if (onProceed) {
+      onProceed(itinerary.map((activity) => activity.id));
+    }
   }
 
   function tryAnotherCategory() {
@@ -218,7 +236,7 @@ function ItineraryScreen({
       </div>
 
       {itinerary.length > 0 && (
-        <button className="mt-4 min-h-[44px] w-full rounded bg-red-700 px-3 text-white" onClick={onProceed}>
+        <button className="mt-4 min-h-[44px] w-full rounded bg-red-700 px-3 text-white" onClick={handleProceed}>
           Proceed to book
         </button>
       )}
