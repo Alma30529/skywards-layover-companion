@@ -76,7 +76,7 @@ INSERT INTO pnr_bookings (pnr, inbound_flight_id, outbound_flight_id, cabin_clas
   ('T4C9WA', (SELECT id FROM flights WHERE flight_no = 'EK607'), (SELECT id FROM flights WHERE flight_no = 'EK070'), 'Economy');  -- 2h 45m: caution, stay near gate
 
 -- Demo passengers (demo only)
-INSERT INTO users (name, email, password_hash, role, skywards_number) VALUES
-  ('Passenger A', 'passenger.a@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0001'),
-  ('Passenger B', 'passenger.b@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0002'),
-  ('Passenger C', 'passenger.c@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0003');
+INSERT INTO users (name, email, password_hash, role, skywards_number, mobile_number) VALUES
+  ('Passenger A', 'passenger.a@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0001', '+923001111001'),
+  ('Passenger B', 'passenger.b@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0002', '+923001111002'),
+  ('Passenger C', 'passenger.c@skywards.test', '$2b$10$v9of4y7OzSs0nd3mbjXg.uqLzz2Sb/fdAspzgfBxTN5aFqWaDH/Aq', 'passenger', 'EK 0000 0003', '+923001111003');
