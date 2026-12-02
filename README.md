@@ -7,6 +7,7 @@ A web app that helps Emirates passengers turn long Dubai layovers into personali
 ## Live links
 - Frontend: https://skywards-layover-companion.vercel.app
 - Backend API: https://skywards-layover-companion-production-956954fb.up.railway.app (health check: `/health`)
+- Repository: https://github.com/Alma30529/skywards-layover-companion
 
 ## Tech stack
 - Frontend: React + Vite + Tailwind CSS (`frontend/`), deployed on Vercel
@@ -36,6 +37,8 @@ Create `server/.env` (never committed):
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/skywards
 OTP_SECRET=any-long-random-string
 DEMO_MODE=true
+STRIPE_SECRET_KEY=sk_test_your_key
+STRIPE_WEBHOOK_SECRET=whsec_your_secret
 PORT=4000
 ```
 Then run `npm start`.
@@ -50,7 +53,7 @@ The frontend calls `http://localhost:4000` unless `VITE_API_URL` is set.
 
 ## Deployment
 - Frontend: Vercel, root directory `frontend`, redeploys on every merge to `main`. Env var `VITE_API_URL` points to the backend.
-- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`.
+- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
 - Database: Railway Postgres, loaded from `db/schema.sql` and `db/seed.sql`.
 
 ## Demo logins (mock data only)
@@ -76,6 +79,19 @@ On the "Plan your layover" screen the passenger types a PNR (6 letters or number
 | T4C9WA | EK607 to EK070 | Economy | 30m usable, stay near your gate |
 
 **Existing database (Railway or a local DB made before this change):** run `db/pnr.sql` once. It adds the `pnr_bookings` table and the rows above without wiping anything. Fresh databases get them from `schema.sql` and `seed.sql`.
+
+## Mobile numbers
+Each user has an optional `mobile_number`, stored with the country code and no spaces or dashes (for example `+923001234567`). Demo passengers A, B and C have `+923001111001`, `+923001111002` and `+923001111003`.
+
+**Existing database (Railway or a local DB made before this change):** run `db/mobile.sql` once, for example `psql "$DATABASE_URL" -f db/mobile.sql`. It adds the column and the demo numbers without wiping anything. Fresh databases get them from `schema.sql` and `seed.sql`.
+
+## Stripe payments (test mode)
+Checkout runs in Stripe test mode only, so no real money moves. Payment confirmation comes from a signed webhook:
+- Endpoint: `POST /webhook` on the backend, subscribed to the `checkout.session.completed` event.
+- The server verifies the signature with `STRIPE_WEBHOOK_SECRET`, then marks the matching pending booking as paid and saves the payment reference and the last 4 digits of the card. Returning from Stripe alone does not mark a booking paid.
+- Env vars `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` live only in Railway and in each developer's local `server/.env`. Never commit them and never put them on Vercel.
+- Test card: `4242 4242 4242 4242`, any future expiry date, any CVC.
+- Local testing: run `stripe listen --forward-to localhost:4000/webhook` with the Stripe CLI and use the signing secret it prints as `STRIPE_WEBHOOK_SECRET`.
 
 ## Branch rules
 - Never push directly to `main`.
