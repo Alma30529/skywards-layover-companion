@@ -15,6 +15,9 @@ import ItineraryPage from './pages/ItineraryPage'
 import CheckoutPage from './pages/CheckoutPage'
 import BookingConfirmation from './pages/BookingConfirmation'
 import AdminBookings from './pages/AdminBookings'
+import Profile from './pages/Profile'
+import PointsLedger from './pages/PointsLedger'
+import ChangePassword from './pages/ChangePassword'
 
 export default function App() {
   return (
@@ -35,9 +38,12 @@ export default function App() {
             <Route path="/passenger" element={<PassengerHome />} />
             <Route path="/layover" element={<ConnectionSelect />} />
             <Route path="/itinerary" element={<ItineraryPage />} />
-            <Route path="/checkout" element={<CheckoutPage />} />
-            <Route path="/booking/confirmation" element={<BookingConfirmation />} />
-          </Route>
+<Route path="/checkout" element={<CheckoutPage />} />
+<Route path="/booking/confirmation" element={<BookingConfirmation />} />
+<Route path="/profile" element={<Profile />} />
+<Route path="/points" element={<PointsLedger />} />
+<Route path="/change-password" element={<ChangePassword />} />
+</Route>
 
           {/* Admin screens: add new admin routes inside this block */}
           <Route element={<ProtectedRoute roles={['admin']} />}>

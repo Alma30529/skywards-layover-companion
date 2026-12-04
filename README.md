@@ -85,6 +85,17 @@ Each user has an optional `mobile_number`, stored with the country code and no s
 
 **Existing database (Railway or a local DB made before this change):** run `db/mobile.sql` once, for example `psql "$DATABASE_URL" -f db/mobile.sql`. It adds the column and the demo numbers without wiping anything. Fresh databases get them from `schema.sql` and `seed.sql`.
 
+## Profile, points and password (Sprint 2)
+| Screen | Route | Backend |
+|--------|-------|---------|
+| Profile (Skywards number, tier, points, name, email, mobile number) | `/profile` | `GET /auth/me` |
+| Points ledger (balance, each entry, running balance) | `/points` | `GET /points/ledger` (passengers only) |
+| Change password | `/change-password` | `POST /auth/change-password` (any logged-in user) |
+
+New passengers must give a mobile number with the country code when they register (for example `+92 300 123 4567`). It is checked on the form and again on the server, and stored as `+923001234567`.
+
+**Optional demo points:** run `db/demo-points.sql` after `schema.sql` and `seed.sql` to give Passenger A two completed bookings and points ledger lines (balance 1,345), so the Points screen has data before the booking flow awards real points. Skip it for a clean database.
+
 ## Stripe payments (test mode)
 Checkout runs in Stripe test mode only, so no real money moves. Payment confirmation comes from a signed webhook:
 - Endpoint: `POST /webhook` on the backend, subscribed to the `checkout.session.completed` event.

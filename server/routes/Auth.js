@@ -131,4 +131,29 @@ router.get('/me', requireAuth, async (req, res) => {
   }
 })
 
+const { checkPasswordChange } = require('../lib/password')
+
+// POST /auth/change-password  { currentPassword, newPassword }   (any logged-in user, FR1.4)
+router.post('/change-password', requireAuth, async (req, res) => {
+  const problem = checkPasswordChange(req.body.currentPassword, req.body.newPassword)
+  if (problem) return res.status(400).json(problem)
+
+  try {
+    const { rows } = await pool.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id])
+    if (!rows.length) {
+      return res.status(401).json({ error: 'unauthorized', message: 'Please log in again.' })
+    }
+    const ok = await bcrypt.compare(String(req.body.currentPassword), rows[0].password_hash)
+    if (!ok) {
+      return res.status(400).json({ error: 'wrong_password', message: 'Your current password is incorrect.' })
+    }
+    const passwordHash = await bcrypt.hash(String(req.body.newPassword), 10)
+    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, req.user.id])
+    res.json({ message: 'Password updated.' })
+  } catch (err) {
+    console.error(err)
+    res.status(500).json({ error: 'server', message: 'Something went wrong. Try again.' })
+  }
+})
+
 module.exports = router

@@ -17,6 +17,12 @@ export default function PassengerHome() {
       >
         Plan your layover
       </Link>
+      <Link
+        to="/profile"
+        className="mt-3 flex h-11 w-full items-center justify-center rounded-lg border border-gray-800 font-medium"
+      >
+        My profile
+      </Link>
       <button onClick={logout} className="mt-3 h-11 w-full rounded-lg border border-gray-800 font-medium">
         Log out
       </button>
