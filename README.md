@@ -53,7 +53,7 @@ The frontend calls `http://localhost:4000` unless `VITE_API_URL` is set.
 
 ## Deployment
 - Frontend: Vercel, root directory `frontend`, redeploys on every merge to `main`. Env var `VITE_API_URL` points to the backend.
-- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL` (the Vercel site, used for the Stripe success and cancel pages).
 - Database: Railway Postgres, loaded from `db/schema.sql` and `db/seed.sql`.
 
 ## Demo logins (mock data only)
@@ -92,6 +92,15 @@ Checkout runs in Stripe test mode only, so no real money moves. Payment confirma
 - Env vars `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` live only in Railway and in each developer's local `server/.env`. Never commit them and never put them on Vercel.
 - Test card: `4242 4242 4242 4242`, any future expiry date, any CVC.
 - Local testing: run `stripe listen --forward-to localhost:4000/webhook` with the Stripe CLI and use the signing secret it prints as `STRIPE_WEBHOOK_SECRET`.
+
+## Checkout and admin bookings
+**Existing database (Railway or a local DB made before this change):** run `db/checkout.sql` once. One Stripe session now pays for a whole itinerary (one booking row per activity), so `bookings.stripe_session_id` and `stripe_payment_ref` can no longer be `UNIQUE`. Fresh databases get this from `schema.sql`.
+
+Passenger flow: `/itinerary` "Proceed to book" -> `/checkout` (review, total calculated by the server, tier badge) -> Stripe-hosted page -> `/booking/confirmation` (waits for the webhook before saying "confirmed").
+- `POST /checkout/preview` and `POST /checkout/session` take only `{ pnr, activityIds }`. Prices, times and the total come from the database, never from the browser.
+- The session creates one `pending` booking per activity and saves `session.id` in `bookings.stripe_session_id`. The webhook then marks them `paid`.
+- `GET /checkout/confirmation?session_id=...` returns the passenger's own booking summary (404 for anyone else's).
+- Admin: `GET /admin/bookings?search=&status=&tier=&category=` (admin only, read-only, shows paid and completed bookings). Search matches passenger name, email, Skywards number, activity name, flight number, booking `#id` and the last 4 card digits. Filters: status, tier, activity category.
 
 ## Branch rules
 - Never push directly to `main`.

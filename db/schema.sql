@@ -82,12 +82,13 @@ CREATE TABLE bookings (
   amount_aed        INTEGER NOT NULL,
   status            TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending','paid','completed')),
-  stripe_session_id TEXT UNIQUE,
-  stripe_payment_ref TEXT UNIQUE,
+  stripe_session_id TEXT,               -- one Checkout session can cover several bookings (not UNIQUE)
+  stripe_payment_ref TEXT,              -- payment intent id, shared by the bookings in one session
   card_last4        CHAR(4),              -- never store full card numbers or CVC
   created_at        TIMESTAMP NOT NULL DEFAULT NOW(),
   completed_at      TIMESTAMP
 );
+CREATE INDEX bookings_stripe_session_id_idx ON bookings (stripe_session_id);
 
 -- One ledger line per booking at most (UNIQUE = points awarded once)
 CREATE TABLE points_ledger (

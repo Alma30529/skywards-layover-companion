@@ -13,5 +13,7 @@ app.get('/health', (req, res) => res.json({ ok: true }))
 app.use('/auth', require('./routes/PasswordReset')) // each teammate mounts their own router here
 app.use('/layover', require('./routes/layover'))
 app.use('/auth', require('./routes/Auth')) // register, login, me (feature/register-login)
+app.use('/checkout', require('./routes/Checkout')) // Stripe Checkout session + confirmation (passenger)
+app.use('/admin', require('./routes/Admin')) // read-only bookings table (admin)
 
 app.listen(process.env.PORT || 4000, () => console.log('API running'))

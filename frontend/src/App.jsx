@@ -12,6 +12,9 @@ import EnterCode from './pages/EnterCode'
 import ResetPassword from './pages/ResetPassword'
 import ConnectionSelect from './pages/ConnectionSelect'
 import ItineraryPage from './pages/ItineraryPage'
+import CheckoutPage from './pages/CheckoutPage'
+import BookingConfirmation from './pages/BookingConfirmation'
+import AdminBookings from './pages/AdminBookings'
 
 export default function App() {
   return (
@@ -32,11 +35,14 @@ export default function App() {
             <Route path="/passenger" element={<PassengerHome />} />
             <Route path="/layover" element={<ConnectionSelect />} />
             <Route path="/itinerary" element={<ItineraryPage />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/booking/confirmation" element={<BookingConfirmation />} />
           </Route>
 
           {/* Admin screens: add new admin routes inside this block */}
           <Route element={<ProtectedRoute roles={['admin']} />}>
             <Route path="/admin" element={<AdminHome />} />
+            <Route path="/admin/bookings" element={<AdminBookings />} />
           </Route>
 
           <Route path="/forgot-password" element={<ForgotPassword />} />
