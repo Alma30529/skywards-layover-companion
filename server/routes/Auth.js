@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs')
 const pool = require('../db')
 const { signToken } = require('../lib/token')
 const { normalizeSkywards } = require('../lib/skywards')
+const { normalizeMobile, MOBILE_HINT } = require('../lib/mobile')
 const { requireAuth } = require('../middleware/auth')
 
 const router = express.Router()
@@ -19,7 +20,7 @@ const cleanEmail = (v) => String(v || '').trim().toLowerCase()
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10)
 
 const USER_SELECT = `
-  SELECT u.id, u.name, u.email, u.role, u.skywards_number, u.password_hash,
+  SELECT u.id, u.name, u.email, u.role, u.skywards_number, u.mobile_number, u.password_hash,
          s.tier, s.points_balance
     FROM users u
     LEFT JOIN skywards_records s ON s.skywards_number = u.skywards_number`
@@ -29,6 +30,7 @@ const publicUser = (r) => ({
   id: r.id,
   name: r.name,
   email: r.email,
+  mobileNumber: r.mobile_number ?? null,
   role: r.role,
   skywardsNumber: r.skywards_number,
   tier: r.tier ?? null,
@@ -37,17 +39,21 @@ const publicUser = (r) => ({
 
 const tokenFor = (r) => signToken({ sub: r.id, role: r.role }, process.env.JWT_SECRET)
 
-// POST /auth/register  { name, email, password, skywardsNumber }
+// POST /auth/register  { name, email, mobileNumber, password, skywardsNumber }
 // Always creates a passenger. A role sent by the client is ignored.
 router.post('/register', async (req, res) => {
   const name = String(req.body.name || '').trim()
   const email = cleanEmail(req.body.email)
+  const mobileNumber = normalizeMobile(req.body.mobileNumber)
   const password = String(req.body.password || '')
   const skywardsNumber = normalizeSkywards(req.body.skywardsNumber)
 
   if (!name) return res.status(400).json({ error: 'name_required', message: 'Name is required.' })
   if (!EMAIL_RE.test(email)) {
     return res.status(400).json({ error: 'email_invalid', message: 'Enter a valid email address.' })
+  }
+  if (!mobileNumber) {
+    return res.status(400).json({ error: 'mobile_invalid', message: MOBILE_HINT })
   }
   if (password.length < MIN_PASSWORD) {
     return res.status(400).json({ error: 'weak', message: `Password must be at least ${MIN_PASSWORD} characters.` })
@@ -65,9 +71,9 @@ router.post('/register', async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10)
     const ins = await pool.query(
-      `INSERT INTO users (name, email, password_hash, role, skywards_number)
-       VALUES ($1, $2, $3, 'passenger', $4) RETURNING id`,
-      [name, email, passwordHash, skywardsNumber])
+      `INSERT INTO users (name, email, password_hash, role, skywards_number, mobile_number)
+       VALUES ($1, $2, $3, 'passenger', $4, $5) RETURNING id`,
+      [name, email, passwordHash, skywardsNumber, mobileNumber])
 
     // FR1.1: the output is a created account plus a confirmation. The passenger then logs in (FR1.2).
     const { rows } = await pool.query(`${USER_SELECT} WHERE u.id = $1`, [ins.rows[0].id])

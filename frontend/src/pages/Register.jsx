@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
 import { NETWORK_MESSAGE } from '../api/auth'
 import { formatSkywards, SKYWARDS_HINT, SKYWARDS_PATTERN } from '../auth/skywardsFormat'
+import { MOBILE_HINT, normalizeMobile } from '../auth/mobileFormat'
 
 const MIN_LENGTH = 8
 
@@ -12,6 +13,7 @@ export default function Register() {
   const [form, setForm] = useState({
     name: '',
     email: '',
+    mobile: '',
     skywardsNumber: '',
     password: '',
     confirm: '',
@@ -23,6 +25,10 @@ export default function Register() {
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (!normalizeMobile(form.mobile)) {
+      setError(MOBILE_HINT)
+      return
+    }
     if (form.password.length < MIN_LENGTH) {
       setError(`Password must be at least ${MIN_LENGTH} characters.`)
       return
@@ -36,6 +42,7 @@ export default function Register() {
     const r = await register({
       name: form.name.trim(),
       email: form.email.trim(),
+      mobileNumber: form.mobile.trim(),
       skywardsNumber: form.skywardsNumber.trim(),
       password: form.password,
     })
@@ -72,6 +79,20 @@ export default function Register() {
           placeholder="name@email.com"
           className={input}
         />
+
+        <label htmlFor="mobile" className={label}>Mobile number</label>
+        <input
+          id="mobile"
+          type="tel"
+          required
+          autoComplete="tel"
+          inputMode="tel"
+          value={form.mobile}
+          onChange={set('mobile')}
+          placeholder="+971 50 123 4567"
+          className={input}
+        />
+        <p className="mt-1 text-xs text-gray-600">Include your country code.</p>
 
         <label htmlFor="skywards" className={label}>Skywards number</label>
         <input
