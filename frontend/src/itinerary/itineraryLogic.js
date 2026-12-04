@@ -103,6 +103,69 @@ export function rebuildItinerary(savedIds, activities, usableTime) {
   return itinerary;
 }
 
+const AIRPORT_NAME = "Dubai International Airport";
+
+// airside activities are at the airport, so only the other stops get pins
+function getMapStops(itinerary) {
+  return itinerary
+    .filter((activity) => activity.zone !== "airside")
+    .map((activity) => activity.latitude + "," + activity.longitude);
+}
+
+// FR3.5: link for the map that shows the stops
+// with a key it uses the Google Maps Embed API, without a key it uses the plain Google Maps embed
+export function buildMapUrl(itinerary, apiKey) {
+  if (itinerary.length === 0) {
+    return "";
+  }
+
+  const stops = getMapStops(itinerary);
+
+  if (!apiKey) {
+    const plain = "https://maps.google.com/maps?output=embed";
+    if (stops.length === 0) {
+      return plain + "&q=" + encodeURIComponent(AIRPORT_NAME);
+    }
+    const encodedStops = stops.map((stop) => encodeURIComponent(stop));
+    return plain + "&saddr=" + encodeURIComponent(AIRPORT_NAME) + "&daddr=" + encodedStops.join("+to:");
+  }
+
+  const base = "https://www.google.com/maps/embed/v1/";
+  if (stops.length === 0) {
+    return base + "place?key=" + apiKey + "&q=" + encodeURIComponent(AIRPORT_NAME);
+  }
+
+  const destination = stops[stops.length - 1];
+  const waypoints = stops.slice(0, -1).join("|");
+  let url = base + "directions?key=" + apiKey + "&origin=" + encodeURIComponent(AIRPORT_NAME);
+  url = url + "&destination=" + encodeURIComponent(destination);
+  if (waypoints !== "") {
+    url = url + "&waypoints=" + encodeURIComponent(waypoints);
+  }
+  return url;
+}
+
+// link that opens the same stops in Google Maps (works without a key)
+export function buildMapLink(itinerary) {
+  if (itinerary.length === 0) {
+    return "";
+  }
+
+  const stops = getMapStops(itinerary);
+  if (stops.length === 0) {
+    return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(AIRPORT_NAME);
+  }
+
+  const destination = stops[stops.length - 1];
+  const waypoints = stops.slice(0, -1).join("|");
+  let url = "https://www.google.com/maps/dir/?api=1&origin=" + encodeURIComponent(AIRPORT_NAME);
+  url = url + "&destination=" + encodeURIComponent(destination);
+  if (waypoints !== "") {
+    url = url + "&waypoints=" + encodeURIComponent(waypoints);
+  }
+  return url;
+}
+
 // FR2.5: be back at the gate 90 minutes before departure
 export function getBackAtGateTime(departureTime) {
   return new Date(departureTime.getTime() - DEPARTURE_BUFFER * 60 * 1000);
