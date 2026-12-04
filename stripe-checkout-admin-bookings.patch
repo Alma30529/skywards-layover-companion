@@ -1,0 +1,1406 @@
+From 3edcd317085488c068a2798706d32afd365bb8dd Mon Sep 17 00:00:00 2001
+From: Sprint Dev <dev@example.com>
+Date: Fri, 4 Dec 2026 10:02:27 +0000
+Subject: [PATCH] Add Stripe Checkout (server-side amount), confirmation with
+ tier badge, and admin bookings table
+
+Passenger:
+- POST /checkout/preview and /checkout/session take only { pnr, activityIds }; the connection,
+  prices and total are calculated on the server (FR4.1) and time safety is re-checked (FR2.5).
+- One Stripe Checkout session per itinerary; one 'pending' booking per activity with
+  bookings.stripe_session_id saved, so the existing webhook can mark them paid.
+- success_url / cancel_url point to FRONTEND_URL (the Vercel site).
+- Reuses an open session for the same itinerary, expires stale ones, never deletes a pending row
+  whose session could still be paid (NFR4); SDK retries with idempotency keys (NFR5).
+- Refuses non-test Stripe keys (DR2).
+- GET /checkout/confirmation is scoped to the logged-in passenger; the page waits for the webhook
+  before saying 'confirmed'. Tier badge on the review and confirmation screens.
+- 'Proceed to book' on /itinerary now goes to /checkout and the chosen ids are kept (NFR3).
+
+Admin:
+- GET /admin/bookings (admin only, GET only) with search and status / tier / category filters.
+- /admin/bookings page: cards on phones, table on larger screens.
+
+DB: db/checkout.sql drops UNIQUE on stripe_session_id and stripe_payment_ref (one session, many
+bookings) and indexes stripe_session_id. schema.sql updated for fresh databases.
+---
+ README.md                                  |  11 +-
+ db/checkout.sql                            |  10 +
+ db/schema.sql                              |   5 +-
+ frontend/src/App.jsx                       |   6 +
+ frontend/src/api/admin.js                  |  11 +
+ frontend/src/api/checkout.js               |  15 ++
+ frontend/src/components/TierBadge.jsx      |  19 ++
+ frontend/src/pages/AdminBookings.jsx       | 189 +++++++++++++
+ frontend/src/pages/AdminHome.jsx           |   9 +-
+ frontend/src/pages/BookingConfirmation.jsx | 178 ++++++++++++
+ frontend/src/pages/CheckoutPage.jsx        | 128 +++++++++
+ frontend/src/pages/ItineraryPage.jsx       |  11 +-
+ server/.env.example                        |   6 +
+ server/admin/bookingsQuery.js              |  53 ++++
+ server/checkout/checkoutService.js         | 299 +++++++++++++++++++++
+ server/index.js                            |   2 +
+ server/lib/stripe.js                       |  20 ++
+ server/routes/Admin.js                     |  58 ++++
+ server/routes/Checkout.js                  |  42 +++
+ server/tests/checkout.test.js              |  83 ++++++
+ 20 files changed, 1149 insertions(+), 6 deletions(-)
+ create mode 100644 db/checkout.sql
+ create mode 100644 frontend/src/api/admin.js
+ create mode 100644 frontend/src/api/checkout.js
+ create mode 100644 frontend/src/components/TierBadge.jsx
+ create mode 100644 frontend/src/pages/AdminBookings.jsx
+ create mode 100644 frontend/src/pages/BookingConfirmation.jsx
+ create mode 100644 frontend/src/pages/CheckoutPage.jsx
+ create mode 100644 server/admin/bookingsQuery.js
+ create mode 100644 server/checkout/checkoutService.js
+ create mode 100644 server/lib/stripe.js
+ create mode 100644 server/routes/Admin.js
+ create mode 100644 server/routes/Checkout.js
+ create mode 100644 server/tests/checkout.test.js
+
+diff --git a/README.md b/README.md
+index d0942f3..77cb6f0 100644
+--- a/README.md
++++ b/README.md
+@@ -53,7 +53,7 @@ The frontend calls `http://localhost:4000` unless `VITE_API_URL` is set.
+ 
+ ## Deployment
+ - Frontend: Vercel, root directory `frontend`, redeploys on every merge to `main`. Env var `VITE_API_URL` points to the backend.
+-- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
++- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL` (the Vercel site, used for the Stripe success and cancel pages).
+ - Database: Railway Postgres, loaded from `db/schema.sql` and `db/seed.sql`.
+ 
+ ## Demo logins (mock data only)
+@@ -93,6 +93,15 @@ Checkout runs in Stripe test mode only, so no real money moves. Payment confirma
+ - Test card: `4242 4242 4242 4242`, any future expiry date, any CVC.
+ - Local testing: run `stripe listen --forward-to localhost:4000/webhook` with the Stripe CLI and use the signing secret it prints as `STRIPE_WEBHOOK_SECRET`.
+ 
++## Checkout and admin bookings
++**Existing database (Railway or a local DB made before this change):** run `db/checkout.sql` once. One Stripe session now pays for a whole itinerary (one booking row per activity), so `bookings.stripe_session_id` and `stripe_payment_ref` can no longer be `UNIQUE`. Fresh databases get this from `schema.sql`.
++
++Passenger flow: `/itinerary` "Proceed to book" -> `/checkout` (review, total calculated by the server, tier badge) -> Stripe-hosted page -> `/booking/confirmation` (waits for the webhook before saying "confirmed").
++- `POST /checkout/preview` and `POST /checkout/session` take only `{ pnr, activityIds }`. Prices, times and the total come from the database, never from the browser.
++- The session creates one `pending` booking per activity and saves `session.id` in `bookings.stripe_session_id`. The webhook then marks them `paid`.
++- `GET /checkout/confirmation?session_id=...` returns the passenger's own booking summary (404 for anyone else's).
++- Admin: `GET /admin/bookings?search=&status=&tier=&category=` (admin only, read-only, shows paid and completed bookings). Search matches passenger name, email, Skywards number, activity name, flight number, booking `#id` and the last 4 card digits. Filters: status, tier, activity category.
++
+ ## Branch rules
+ - Never push directly to `main`.
+ - Create a branch named `feature/<short-name>` (e.g. `feature/auth`).
+diff --git a/db/checkout.sql b/db/checkout.sql
+new file mode 100644
+index 0000000..9b10f0c
+--- /dev/null
++++ b/db/checkout.sql
+@@ -0,0 +1,10 @@
++-- Run once on an existing database (Railway, or a local DB made before this change).
++-- Fresh databases get the same result from schema.sql.
++--
++-- One Stripe Checkout session pays for a whole itinerary (FR4.1): it has one session id and one
++-- payment reference, but one booking row per activity. The webhook writes both values onto every
++-- row of the session, so neither column can be UNIQUE. The webhook looks bookings up by
++-- stripe_session_id, so that column gets a plain index instead.
++ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_stripe_session_id_key;
++ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_stripe_payment_ref_key;
++CREATE INDEX IF NOT EXISTS bookings_stripe_session_id_idx ON bookings (stripe_session_id);
+diff --git a/db/schema.sql b/db/schema.sql
+index 3647a23..65ce65b 100644
+--- a/db/schema.sql
++++ b/db/schema.sql
+@@ -82,12 +82,13 @@ CREATE TABLE bookings (
+   amount_aed        INTEGER NOT NULL,
+   status            TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','paid','completed')),
+-  stripe_session_id TEXT UNIQUE,
+-  stripe_payment_ref TEXT UNIQUE,
++  stripe_session_id TEXT,               -- one Checkout session can cover several bookings (not UNIQUE)
++  stripe_payment_ref TEXT,              -- payment intent id, shared by the bookings in one session
+   card_last4        CHAR(4),              -- never store full card numbers or CVC
+   created_at        TIMESTAMP NOT NULL DEFAULT NOW(),
+   completed_at      TIMESTAMP
+ );
++CREATE INDEX bookings_stripe_session_id_idx ON bookings (stripe_session_id);
+ 
+ -- One ledger line per booking at most (UNIQUE = points awarded once)
+ CREATE TABLE points_ledger (
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 038586d..35365a0 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -12,6 +12,9 @@ import EnterCode from './pages/EnterCode'
+ import ResetPassword from './pages/ResetPassword'
+ import ConnectionSelect from './pages/ConnectionSelect'
+ import ItineraryPage from './pages/ItineraryPage'
++import CheckoutPage from './pages/CheckoutPage'
++import BookingConfirmation from './pages/BookingConfirmation'
++import AdminBookings from './pages/AdminBookings'
+ 
+ export default function App() {
+   return (
+@@ -32,11 +35,14 @@ export default function App() {
+             <Route path="/passenger" element={<PassengerHome />} />
+             <Route path="/layover" element={<ConnectionSelect />} />
+             <Route path="/itinerary" element={<ItineraryPage />} />
++            <Route path="/checkout" element={<CheckoutPage />} />
++            <Route path="/booking/confirmation" element={<BookingConfirmation />} />
+           </Route>
+ 
+           {/* Admin screens: add new admin routes inside this block */}
+           <Route element={<ProtectedRoute roles={['admin']} />}>
+             <Route path="/admin" element={<AdminHome />} />
++            <Route path="/admin/bookings" element={<AdminBookings />} />
+           </Route>
+ 
+           <Route path="/forgot-password" element={<ForgotPassword />} />
+diff --git a/frontend/src/api/admin.js b/frontend/src/api/admin.js
+new file mode 100644
+index 0000000..a61efc8
+--- /dev/null
++++ b/frontend/src/api/admin.js
+@@ -0,0 +1,11 @@
++import { request, NETWORK_MESSAGE } from './auth'
++
++// GET /admin/bookings with optional { search, status, tier, category }. Read-only: there is no write call here.
++export async function getAdminBookings(filters = {}) {
++  const qs = new URLSearchParams()
++  for (const [key, value] of Object.entries(filters)) if (value) qs.set(key, value)
++  const r = await request('GET', `/admin/bookings${qs.size ? `?${qs}` : ''}`)
++  if (r.status === 0) r.data = { error: NETWORK_MESSAGE }
++  else if (!r.ok) r.data = { ...r.data, error: r.data.message || r.data.error || 'Something went wrong. Try again.' }
++  return r
++}
+diff --git a/frontend/src/api/checkout.js b/frontend/src/api/checkout.js
+new file mode 100644
+index 0000000..025e942
+--- /dev/null
++++ b/frontend/src/api/checkout.js
+@@ -0,0 +1,15 @@
++import { request, NETWORK_MESSAGE } from './auth'
++
++// Turns the shared request() result into { ok, status, data } with data.error always readable text.
++async function call(method, path, body) {
++  const r = await request(method, path, body)
++  if (r.status === 0) r.data = { error: NETWORK_MESSAGE }
++  else if (!r.ok) r.data = { ...r.data, error: r.data.message || r.data.error || 'Something went wrong. Try again.' }
++  return r
++}
++
++// Only the PNR and activity ids are sent. The server works out the amount itself (FR4.1).
++export const previewCheckout = (pnr, activityIds) => call('POST', '/checkout/preview', { pnr, activityIds })
++export const createCheckoutSession = (pnr, activityIds) => call('POST', '/checkout/session', { pnr, activityIds })
++export const getConfirmation = (sessionId) =>
++  call('GET', `/checkout/confirmation?session_id=${encodeURIComponent(sessionId)}`)
+diff --git a/frontend/src/components/TierBadge.jsx b/frontend/src/components/TierBadge.jsx
+new file mode 100644
+index 0000000..7bde939
+--- /dev/null
++++ b/frontend/src/components/TierBadge.jsx
+@@ -0,0 +1,19 @@
++// Skywards tier badge (FR1.6, FR4.1). Display only: the tier never changes prices, earn rate or content.
++const STYLE = {
++  Blue: 'bg-blue-700 text-white',
++  Silver: 'bg-stone-300 text-stone-900',
++  Gold: 'bg-amber-400 text-amber-950',
++  Platinum: 'bg-slate-800 text-white',
++}
++
++export default function TierBadge({ tier, className = '' }) {
++  if (!tier) return null
++  return (
++    <span
++      aria-label={`Skywards tier: ${tier}`}
++      className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wide ${STYLE[tier] ?? 'bg-stone-200 text-stone-900'} ${className}`}
++    >
++      {tier}
++    </span>
++  )
++}
+diff --git a/frontend/src/pages/AdminBookings.jsx b/frontend/src/pages/AdminBookings.jsx
+new file mode 100644
+index 0000000..da6653c
+--- /dev/null
++++ b/frontend/src/pages/AdminBookings.jsx
+@@ -0,0 +1,189 @@
++import { useEffect, useState } from 'react'
++import { Link } from 'react-router-dom'
++import { getAdminBookings } from '../api/admin'
++import TierBadge from '../components/TierBadge'
++
++const TIERS = ['Blue', 'Silver', 'Gold', 'Platinum']
++const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation']
++const STATUS_STYLE = {
++  paid: 'bg-sky-100 text-sky-900',
++  completed: 'bg-emerald-100 text-emerald-900',
++}
++const EMPTY = { search: '', status: '', tier: '', category: '' }
++
++const control =
++  'block min-h-11 w-full rounded-md border border-stone-400 bg-white px-3 text-base focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700'
++
++const StatusPill = ({ status }) => (
++  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${STATUS_STYLE[status] ?? ''}`}>
++    {status}
++  </span>
++)
++
++// FR4.5 / US-13: a strictly read-only table. No button on this page changes any record (FR4.6).
++export default function AdminBookings() {
++  const [filters, setFilters] = useState(EMPTY)
++  const [applied, setApplied] = useState(EMPTY) // filters actually sent; search waits for a pause in typing
++  const [result, setResult] = useState(null)
++  const [error, setError] = useState('')
++
++  useEffect(() => {
++    const t = setTimeout(() => setApplied(filters), 300)
++    return () => clearTimeout(t)
++  }, [filters])
++
++  useEffect(() => {
++    let cancelled = false
++    getAdminBookings(applied).then((r) => {
++      if (cancelled) return
++      if (r.ok) {
++        setResult(r.data)
++        setError('')
++      } else {
++        setError(r.data.error)
++      }
++    })
++    return () => {
++      cancelled = true
++    }
++  }, [applied])
++
++  const set = (key) => (e) => setFilters((f) => ({ ...f, [key]: e.target.value }))
++  const filtered = Object.values(filters).some(Boolean)
++  const bookings = result?.bookings ?? []
++
++  return (
++    <main className="mx-auto min-h-screen max-w-5xl bg-stone-50 px-4 py-6 text-stone-900">
++      <Link to="/admin" className="inline-flex min-h-11 items-center text-sm font-semibold text-red-700 underline">
++        Back to admin
++      </Link>
++      <h1 className="text-2xl font-bold">Bookings</h1>
++      <p className="mt-1 text-sm text-stone-600">Read-only. Status is set by the system from payment and check-in.</p>
++
++      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
++        <div className="sm:col-span-2 lg:col-span-1">
++          <label htmlFor="search" className="text-sm font-medium">Search</label>
++          <input
++            id="search"
++            type="search"
++            className={control}
++            placeholder="Name, email, activity…"
++            aria-describedby="search-help"
++            value={filters.search}
++            onChange={set('search')}
++            maxLength={100}
++          />
++          <p id="search-help" className="mt-1 text-xs text-stone-600">
++            Also matches Skywards number, flight number, booking # and the last 4 card digits.
++          </p>
++        </div>
++        <div>
++          <label htmlFor="status" className="text-sm font-medium">Status</label>
++          <select id="status" className={control} value={filters.status} onChange={set('status')}>
++            <option value="">All</option>
++            <option value="paid">Paid</option>
++            <option value="completed">Completed</option>
++          </select>
++        </div>
++        <div>
++          <label htmlFor="tier" className="text-sm font-medium">Tier</label>
++          <select id="tier" className={control} value={filters.tier} onChange={set('tier')}>
++            <option value="">All</option>
++            {TIERS.map((t) => <option key={t} value={t}>{t}</option>)}
++          </select>
++        </div>
++        <div>
++          <label htmlFor="category" className="text-sm font-medium">Activity category</label>
++          <select id="category" className={`${control} capitalize`} value={filters.category} onChange={set('category')}>
++            <option value="">All</option>
++            {CATEGORIES.map((c) => <option key={c} value={c} className="capitalize">{c}</option>)}
++          </select>
++        </div>
++      </div>
++
++      <div className="mt-3 flex min-h-11 items-center justify-between gap-3 text-sm" aria-live="polite">
++        <p>
++          {result ? `${result.count} booking${result.count === 1 ? '' : 's'}` : 'Loading…'}
++          {result?.truncated && ' (showing the newest 500, narrow the filters to see others)'}
++        </p>
++        {filtered && (
++          <button type="button" onClick={() => setFilters(EMPTY)} className="min-h-11 font-semibold text-red-700 underline">
++            Clear filters
++          </button>
++        )}
++      </div>
++
++      {error && (
++        <div role="alert" className="mt-2 rounded-md border border-red-700 bg-red-50 p-3 text-red-900">{error}</div>
++      )}
++
++      {result && bookings.length === 0 && !error && (
++        <p className="mt-2 rounded border border-dashed p-4 text-center">
++          {filtered ? 'No bookings match these filters.' : 'No paid bookings yet.'}
++        </p>
++      )}
++
++      {/* phones (360 px): one card per booking, so the page never scrolls sideways */}
++      <ul className="mt-2 space-y-3 md:hidden">
++        {bookings.map((b) => (
++          <li key={b.id} className="rounded-md border border-stone-300 bg-white p-3">
++            <div className="flex items-start justify-between gap-2">
++              <div>
++                <p className="font-semibold">{b.passengerName}</p>
++                <p className="text-xs text-stone-600">{b.skywardsNumber}</p>
++              </div>
++              <TierBadge tier={b.tier} />
++            </div>
++            <p className="mt-2 font-medium">{b.activityName}</p>
++            <div className="mt-1 flex items-center justify-between text-sm">
++              <span>AED {b.amountAed}</span>
++              <StatusPill status={b.status} />
++            </div>
++            <p className="mt-1 text-xs text-stone-600">
++              #{b.id} · {b.route} · {b.cabinClass} · card {b.cardLast4 ? `•••• ${b.cardLast4}` : 'n/a'}
++            </p>
++          </li>
++        ))}
++      </ul>
++
++      {/* larger screens: the table */}
++      {bookings.length > 0 && (
++        <div className="mt-2 hidden overflow-x-auto rounded-md border border-stone-300 bg-white md:block">
++          <table className="w-full text-left text-sm">
++            <thead className="bg-stone-100 text-xs uppercase text-stone-600">
++              <tr>
++                {['#', 'Passenger', 'Skywards no.', 'Tier', 'Activity', 'Flights', 'Amount', 'Status', 'Card'].map((h) => (
++                  <th key={h} scope="col" className="px-3 py-2 font-semibold">{h}</th>
++                ))}
++              </tr>
++            </thead>
++            <tbody className="divide-y divide-stone-200">
++              {bookings.map((b) => (
++                <tr key={b.id}>
++                  <td className="px-3 py-2">{b.id}</td>
++                  <td className="px-3 py-2">
++                    <p className="font-medium">{b.passengerName}</p>
++                    <p className="text-xs text-stone-600">{b.email}</p>
++                  </td>
++                  <td className="whitespace-nowrap px-3 py-2">{b.skywardsNumber}</td>
++                  <td className="px-3 py-2"><TierBadge tier={b.tier} /></td>
++                  <td className="px-3 py-2">
++                    {b.activityName}
++                    <p className="text-xs capitalize text-stone-600">{b.category}</p>
++                  </td>
++                  <td className="whitespace-nowrap px-3 py-2">
++                    {b.route}
++                    <p className="text-xs text-stone-600">{b.cabinClass}</p>
++                  </td>
++                  <td className="whitespace-nowrap px-3 py-2">AED {b.amountAed}</td>
++                  <td className="px-3 py-2"><StatusPill status={b.status} /></td>
++                  <td className="whitespace-nowrap px-3 py-2">{b.cardLast4 ? `•••• ${b.cardLast4}` : 'n/a'}</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        </div>
++      )}
++    </main>
++  )
++}
+diff --git a/frontend/src/pages/AdminHome.jsx b/frontend/src/pages/AdminHome.jsx
+index 1ab98d3..5110b04 100644
+--- a/frontend/src/pages/AdminHome.jsx
++++ b/frontend/src/pages/AdminHome.jsx
+@@ -1,3 +1,4 @@
++import { Link } from 'react-router-dom'
+ import { useAuth } from '../auth/useAuth'
+ 
+ // PLACEHOLDER for the admin landing screen. The admin card owner replaces this body.
+@@ -7,7 +8,13 @@ export default function AdminHome() {
+     <main className="mx-auto min-h-screen max-w-sm bg-white p-6">
+       <h1 className="text-2xl font-bold">Admin</h1>
+       <p className="mt-2 text-gray-600">Signed in as {user.email}</p>
+-      <button onClick={logout} className="mt-6 h-11 w-full rounded-lg border border-gray-800 font-medium">
++      <Link
++        to="/admin/bookings"
++        className="mt-6 flex h-11 w-full items-center justify-center rounded-lg bg-red-700 font-medium text-white"
++      >
++        View bookings
++      </Link>
++      <button onClick={logout} className="mt-3 h-11 w-full rounded-lg border border-gray-800 font-medium">
+         Log out
+       </button>
+     </main>
+diff --git a/frontend/src/pages/BookingConfirmation.jsx b/frontend/src/pages/BookingConfirmation.jsx
+new file mode 100644
+index 0000000..5c97970
+--- /dev/null
++++ b/frontend/src/pages/BookingConfirmation.jsx
+@@ -0,0 +1,178 @@
++import { useEffect, useState } from 'react'
++import { Link, useSearchParams } from 'react-router-dom'
++import { getConfirmation } from '../api/checkout'
++import { loadLayover, saveLayover } from '../layover/layoverStorage'
++import TierBadge from '../components/TierBadge'
++
++const POLL_MS = 2000
++const MAX_TRIES = 15 // about 30 seconds
++
++// Stripe sends the passenger here after paying. Coming back from Stripe is not proof of payment, so the
++// page asks the server and only shows "confirmed" once the webhook has marked the booking paid (FR4.1).
++export default function BookingConfirmation() {
++  const [params] = useSearchParams()
++  const sessionId = params.get('session_id')
++  const [state, setState] = useState({ phase: 'checking', data: null, error: '' })
++  const [round, setRound] = useState(0) // bumped by "Check again"
++
++  useEffect(() => {
++    if (!sessionId) return
++    let cancelled = false
++    let timer
++    let tries = 0
++
++    async function check() {
++      const r = await getConfirmation(sessionId)
++      if (cancelled) return
++      tries += 1
++      if (r.ok && r.data.status === 'paid') {
++        // the itinerary is now booked: empty it so another round (FR4.2) starts clean
++        saveLayover({ ...(loadLayover() || {}), itineraryIds: [] })
++        setState({ phase: 'paid', data: r.data, error: '' })
++        return
++      }
++      if (!r.ok && r.status !== 0) {
++        setState({ phase: 'error', data: null, error: r.data.error })
++        return
++      }
++      if (tries >= MAX_TRIES) {
++        setState({ phase: 'slow', data: r.ok ? r.data : null, error: '' })
++        return
++      }
++      setState({ phase: 'checking', data: r.ok ? r.data : null, error: '' })
++      timer = setTimeout(check, POLL_MS)
++    }
++    check()
++    return () => {
++      cancelled = true
++      clearTimeout(timer)
++    }
++  }, [sessionId, round])
++
++  if (!sessionId) {
++    return (
++      <main className="mx-auto min-h-screen max-w-md bg-stone-50 p-6">
++        <h1 className="text-2xl font-bold">No booking to show</h1>
++        <Link to="/passenger" className="mt-4 inline-flex min-h-11 items-center font-semibold text-red-700 underline">
++          Back to home
++        </Link>
++      </main>
++    )
++  }
++
++  const { phase, data, error } = state
++
++  return (
++    <main className="mx-auto min-h-screen max-w-md bg-stone-50 px-5 py-6 text-stone-900">
++      {phase === 'checking' && (
++        <section aria-live="polite" className="rounded-md border border-sky-600 bg-sky-50 p-4 text-sky-950">
++          <h1 className="text-xl font-bold">Confirming your payment…</h1>
++          <p className="mt-1 text-sm">This usually takes a few seconds. Please keep this page open.</p>
++        </section>
++      )}
++
++      {phase === 'slow' && (
++        <section role="status" className="rounded-md border border-amber-600 bg-amber-50 p-4 text-amber-950">
++          <h1 className="text-xl font-bold">Still waiting for confirmation</h1>
++          <p className="mt-1 text-sm">
++            We have not heard back from the payment provider yet. Your booking will show as confirmed as soon as we do.
++            You will not be charged twice.
++          </p>
++          <button
++            type="button"
++            onClick={() => {
++              setState({ phase: 'checking', data, error: '' })
++              setRound((n) => n + 1)
++            }}
++            className="mt-3 min-h-11 rounded-md border border-amber-700 px-4 font-semibold"
++          >
++            Check again
++          </button>
++        </section>
++      )}
++
++      {phase === 'error' && (
++        <div role="alert" className="rounded-md border border-red-700 bg-red-50 p-4 text-red-900">
++          <h1 className="text-xl font-bold">We could not load this booking</h1>
++          <p className="mt-1 text-sm">{error}</p>
++        </div>
++      )}
++
++      {phase === 'paid' && (
++        <section aria-live="polite" className="rounded-md border border-emerald-600 bg-emerald-50 p-4 text-emerald-950">
++          <h1 className="text-2xl font-bold">Booking confirmed</h1>
++          <p className="mt-1 text-sm">Thank you, {data.passengerName}. Your payment was received.</p>
++        </section>
++      )}
++
++      {data && (
++        <section className="mt-4 rounded-md border border-stone-300 bg-white p-4">
++          <div className="flex items-center justify-between gap-3">
++            <div>
++              <p className="font-semibold">{data.passengerName}</p>
++              <p className="text-sm text-stone-600">{data.skywardsNumber}</p>
++            </div>
++            <TierBadge tier={data.tier} />
++          </div>
++
++          <ul className="mt-3 divide-y divide-stone-200">
++            {data.bookings.map((b) => (
++              <li key={b.id} className="flex items-start justify-between gap-3 py-2">
++                <div>
++                  <p className="font-medium">{b.activityName}</p>
++                  <p className="text-xs capitalize text-stone-600">
++                    {b.category} · {b.status === 'pending' ? 'awaiting payment confirmation' : b.status}
++                  </p>
++                </div>
++                <p className="whitespace-nowrap font-medium">{b.amountAed === 0 ? 'Free' : `AED ${b.amountAed}`}</p>
++              </li>
++            ))}
++          </ul>
++
++          <dl className="mt-3 space-y-1 border-t border-stone-300 pt-3 text-sm">
++            <div className="flex justify-between text-base font-bold">
++              <dt>Total</dt>
++              <dd>AED {data.totalAed}</dd>
++            </div>
++            {data.cardLast4 && (
++              <div className="flex justify-between">
++                <dt className="text-stone-600">Card</dt>
++                <dd>ending {data.cardLast4}</dd>
++              </div>
++            )}
++            <div className="flex justify-between">
++              <dt className="text-stone-600">Flights</dt>
++              <dd>
++                {data.route} · {data.cabinClass}
++              </dd>
++            </div>
++          </dl>
++
++          <p className="mt-3 rounded border border-dashed p-3 text-center font-medium">
++            Be back at gate by {data.backAtGate}
++          </p>
++          <p className="mt-2 text-xs text-stone-600">
++            Skywards points are added after you check in to an activity, not at booking.
++          </p>
++        </section>
++      )}
++
++      {phase === 'paid' && (
++        <div className="mt-4 space-y-2">
++          <Link
++            to="/itinerary"
++            className="flex min-h-12 w-full items-center justify-center rounded-md bg-red-700 px-4 font-semibold text-white"
++          >
++            Add another activity
++          </Link>
++          <Link
++            to="/passenger"
++            className="flex min-h-11 w-full items-center justify-center rounded-md border border-stone-400 px-4 font-semibold"
++          >
++            Back to home
++          </Link>
++        </div>
++      )}
++    </main>
++  )
++}
+diff --git a/frontend/src/pages/CheckoutPage.jsx b/frontend/src/pages/CheckoutPage.jsx
+new file mode 100644
+index 0000000..243577f
+--- /dev/null
++++ b/frontend/src/pages/CheckoutPage.jsx
+@@ -0,0 +1,128 @@
++import { useEffect, useState } from 'react'
++import { Link, useNavigate, useSearchParams } from 'react-router-dom'
++import { createCheckoutSession, previewCheckout } from '../api/checkout'
++import { loadLayover } from '../layover/layoverStorage'
++import { formatMinutes } from '../itinerary/itineraryLogic'
++import { useAuth } from '../auth/useAuth'
++import TierBadge from '../components/TierBadge'
++
++// "Proceed to book" on /itinerary lands here. The total shown is calculated by the server,
++// and "Pay with Stripe" sends the passenger to Stripe's hosted checkout.
++export default function CheckoutPage() {
++  const { user } = useAuth()
++  const navigate = useNavigate()
++  const [params] = useSearchParams()
++  const saved = loadLayover()
++  const pnr = saved?.pnr
++  const activityIds = saved?.itineraryIds ?? []
++  const missing = !pnr || activityIds.length === 0
++
++  const [quote, setQuote] = useState(null)
++  const [error, setError] = useState('')
++  const [paying, setPaying] = useState(false)
++
++  useEffect(() => {
++    if (missing) return
++    let cancelled = false
++    previewCheckout(pnr, activityIds).then((r) => {
++      if (cancelled) return
++      if (r.ok) setQuote(r.data)
++      else setError(r.data.error)
++    })
++    return () => {
++      cancelled = true
++    }
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [])
++
++  async function pay() {
++    setPaying(true)
++    setError('')
++    const r = await createCheckoutSession(pnr, activityIds)
++    if (!r.ok) {
++      setPaying(false)
++      setError(r.data.error)
++      return
++    }
++    window.location.assign(r.data.url) // Stripe-hosted page; it returns to /booking/confirmation
++  }
++
++  if (missing) {
++    return (
++      <main className="mx-auto min-h-screen max-w-md bg-stone-50 p-6">
++        <h1 className="text-2xl font-bold">Nothing to book yet</h1>
++        <p className="mt-2 text-stone-600">Add at least one activity to your itinerary first.</p>
++        <Link to="/itinerary" className="mt-4 inline-flex min-h-11 items-center font-semibold text-red-700 underline">
++          Back to your itinerary
++        </Link>
++      </main>
++    )
++  }
++
++  return (
++    <main className="mx-auto min-h-screen max-w-md bg-stone-50 px-5 py-6 text-stone-900">
++      <h1 className="text-2xl font-bold">Review and pay</h1>
++      <div className="mt-2 flex items-center gap-2 text-sm text-stone-600">
++        <span>{user.name}</span>
++        <TierBadge tier={quote?.tier ?? user.tier} />
++      </div>
++
++      {params.get('cancelled') && !error && (
++        <div role="status" className="mt-4 rounded-md border border-amber-600 bg-amber-50 p-3 text-amber-950">
++          Payment was cancelled and you have not been charged. You can try again when you are ready.
++        </div>
++      )}
++      {error && (
++        <div role="alert" className="mt-4 rounded-md border border-red-700 bg-red-50 p-3 text-red-900">
++          <p>{error}</p>
++        </div>
++      )}
++
++      {!quote && !error && <p className="mt-6 text-stone-600">Working out your total…</p>}
++
++      {quote && (
++        <section className="mt-6 rounded-md border border-stone-300 bg-white p-4">
++          <ul className="divide-y divide-stone-200">
++            {quote.items.map((item) => (
++              <li key={item.activityId} className="flex items-start justify-between gap-3 py-2">
++                <div>
++                  <p className="font-medium">{item.name}</p>
++                  <p className="text-xs capitalize text-stone-600">
++                    {item.category} · {formatMinutes(item.minutes)} with travel
++                  </p>
++                </div>
++                <p className="whitespace-nowrap font-medium">{item.priceAed === 0 ? 'Free' : `AED ${item.priceAed}`}</p>
++              </li>
++            ))}
++          </ul>
++          <div className="mt-3 flex items-center justify-between border-t border-stone-300 pt-3 text-lg font-bold">
++            <span>Total</span>
++            <span>AED {quote.totalAed}</span>
++          </div>
++          <p className="mt-3 text-sm text-stone-700">Be back at your gate by {quote.backAtGate}.</p>
++        </section>
++      )}
++
++      <button
++        type="button"
++        onClick={pay}
++        disabled={!quote || paying}
++        className="mt-6 min-h-12 w-full rounded-md bg-red-700 px-4 text-base font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-red-700 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600"
++      >
++        {paying ? 'Taking you to Stripe…' : 'Pay with Stripe'}
++      </button>
++      <button
++        type="button"
++        onClick={() => navigate('/itinerary')}
++        className="mt-2 min-h-11 w-full rounded-md border border-stone-400 px-4 font-semibold"
++      >
++        Back to itinerary
++      </button>
++
++      <p className="mt-4 text-xs text-stone-600">
++        Student prototype in Stripe test mode. No real payment is taken. Test card: 4242 4242 4242 4242, any future
++        date, any CVC.
++      </p>
++    </main>
++  )
++}
+diff --git a/frontend/src/pages/ItineraryPage.jsx b/frontend/src/pages/ItineraryPage.jsx
+index 79e3cbe..b2ed4ba 100644
+--- a/frontend/src/pages/ItineraryPage.jsx
++++ b/frontend/src/pages/ItineraryPage.jsx
+@@ -1,9 +1,10 @@
+-import { Link } from 'react-router-dom'
++import { Link, useNavigate } from 'react-router-dom'
+ import ItineraryScreen from '../itinerary/ItineraryScreen'
+-import { loadLayover } from '../layover/layoverStorage'
++import { loadLayover, saveLayover } from '../layover/layoverStorage'
+ 
+ // Hands the layover result from the connection screen to the itinerary builder.
+ export default function ItineraryPage() {
++  const navigate = useNavigate()
+   const saved = loadLayover()
+ 
+   if (!saved?.activities || saved.usableMinutes == null) {
+@@ -25,6 +26,12 @@ export default function ItineraryPage() {
+       departureTime={saved.departureTime}
+       activities={saved.activities}
+       initialCategories={saved.categories}
++      initialItineraryIds={saved.itineraryIds}
++      onItineraryChange={(ids) => saveLayover({ ...saved, itineraryIds: ids })}
++      onProceed={(ids) => {
++        saveLayover({ ...saved, itineraryIds: ids })
++        navigate('/checkout') // review the server-calculated total, then pay with Stripe
++      }}
+     />
+   )
+ }
+diff --git a/server/.env.example b/server/.env.example
+index beb0326..d00f5a0 100644
+--- a/server/.env.example
++++ b/server/.env.example
+@@ -7,3 +7,9 @@ PORT=4000
+ # Secret used to sign login tokens (required for register/login). Use a long random string, e.g.
+ # node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+ JWT_SECRET=any-other-long-random-string
++
++# Stripe (test mode only). The secret key is shared privately, never committed.
++STRIPE_SECRET_KEY=sk_test_your_key
++STRIPE_WEBHOOK_SECRET=whsec_your_secret
++# Where Stripe sends the passenger back to (success and cancel pages). Vercel URL in production.
++FRONTEND_URL=http://localhost:5173
+diff --git a/server/admin/bookingsQuery.js b/server/admin/bookingsQuery.js
+new file mode 100644
+index 0000000..9957c19
+--- /dev/null
++++ b/server/admin/bookingsQuery.js
+@@ -0,0 +1,53 @@
++const { LayoverError } = require('../layover/errors')
++
++// Admin sees only bookings that have really been paid (FR4.6: status is Paid or Completed).
++const STATUSES = ['paid', 'completed']
++const TIERS = ['Blue', 'Silver', 'Gold', 'Platinum']
++const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation']
++const ROW_LIMIT = 500
++
++// "100%" must search for the text 100%, not match everything
++const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`)
++
++const oneOf = (value, allowed, label) => {
++  if (value === undefined || value === '') return null
++  if (!allowed.includes(value)) throw new LayoverError('INVALID_FILTER', `Unknown ${label}.`)
++  return value
++}
++
++// Turns ?search=&status=&tier=&category= into a parameterised WHERE clause.
++// Search matches (case-insensitive, partial): passenger name, email, Skywards number
++// (spaces ignored), activity name, inbound or outbound flight number.
++// Exact matches: booking id ("12" or "#12") and the last four card digits ("4242").
++function buildBookingsFilter(query = {}) {
++  const status = oneOf(query.status, STATUSES, 'status')
++  const tier = oneOf(query.tier, TIERS, 'tier')
++  const category = oneOf(query.category, CATEGORIES, 'category')
++  const search = String(query.search || '').trim().slice(0, 100)
++
++  const where = [`b.status = ANY($1::text[])`]
++  const params = [status ? [status] : STATUSES]
++  const add = (value) => params.push(value) && `$${params.length}`
++
++  if (tier) where.push(`s.tier = ${add(tier)}`)
++  if (category) where.push(`a.category = ${add(category)}`)
++
++  if (search) {
++    const like = add(`%${escapeLike(search)}%`)
++    const likeNoSpaces = add(`%${escapeLike(search.replace(/\s+/g, ''))}%`)
++    const parts = [
++      `u.name ILIKE ${like}`,
++      `u.email ILIKE ${like}`,
++      `replace(u.skywards_number, ' ', '') ILIKE ${likeNoSpaces}`,
++      `a.name ILIKE ${like}`,
++      `fi.flight_no ILIKE ${like}`,
++      `fo.flight_no ILIKE ${like}`,
++    ]
++    if (/^#?\d{1,9}$/.test(search)) parts.push(`b.id = ${add(Number(search.replace('#', '')))}`)
++    if (/^\d{4}$/.test(search)) parts.push(`b.card_last4 = ${add(search)}`)
++    where.push(`(${parts.join(' OR ')})`)
++  }
++  return { where: where.join(' AND '), params }
++}
++
++module.exports = { buildBookingsFilter, STATUSES, TIERS, CATEGORIES, ROW_LIMIT }
+diff --git a/server/checkout/checkoutService.js b/server/checkout/checkoutService.js
+new file mode 100644
+index 0000000..dda7b54
+--- /dev/null
++++ b/server/checkout/checkoutService.js
+@@ -0,0 +1,299 @@
++const { LayoverError } = require('../layover/errors')
++const C = require('../layover/constants')
++const { parseFlightTime } = require('../layover/layoverCalculator')
++const layoverService = require('../layover/connectionService')
++
++// Stripe's smallest charge in AED is 2.00. Anything lower cannot go through Checkout.
++const MIN_CHARGE_AED = 2
++const CURRENCY = 'aed'
++const SESSION_MINUTES = 30 // Stripe's minimum lifetime for a Checkout session
++
++// same rule as the itinerary screen: the activity itself plus travel to and from DXB
++const activityMinutes = (a) => a.duration_min + 2 * a.travel_min_one_way
++
++const fail = (code, message, status = 400) => new LayoverError(code, message, status)
++
++// The client only sends ids. Everything else (price, duration, zone) comes from the database.
++function parseActivityIds(input) {
++  const list = Array.isArray(input) ? input : []
++  const ids = [...new Set(list.map(Number))]
++  if (ids.length === 0) throw fail('NO_ACTIVITIES', 'Add at least one activity to your itinerary first.')
++  if (ids.length > 50 || ids.some((n) => !Number.isInteger(n) || n <= 0)) {
++    throw fail('INVALID_ACTIVITIES', 'Your itinerary contains an activity we do not recognise.')
++  }
++  return ids
++}
++
++// FR4.1: the amount is calculated here, from database prices, and never read from the request.
++// FR2.5 / NFR6: refuse anything that would not fit in the usable time. Pure function, no database.
++function validateItinerary({ connection, activities, alreadyBooked = [] }) {
++  if (!connection.bookable) {
++    throw fail('LAYOVER_TOO_SHORT', 'Your layover is too short to book activities. Stay near your gate.')
++  }
++  if (connection.state === C.LAYOVER_STATES.AIRSIDE_ONLY && activities.some((a) => a.zone !== 'airside')) {
++    throw fail('NOT_AIRSIDE', 'With this layover only airport activities can be booked.')
++  }
++  const bookedIds = new Set(alreadyBooked.map((a) => a.id))
++  const repeat = activities.find((a) => bookedIds.has(a.id))
++  if (repeat) throw fail('ALREADY_BOOKED', `You have already booked ${repeat.name} for this layover.`, 409)
++
++  const minutes = [...alreadyBooked, ...activities].reduce((sum, a) => sum + activityMinutes(a), 0)
++  if (minutes > connection.usableMinutes) {
++    throw fail('DOES_NOT_FIT', 'These activities do not fit in your free time. Remove one and try again.')
++  }
++
++  const totalAed = activities.reduce((sum, a) => sum + a.price_aed, 0)
++  if (totalAed < MIN_CHARGE_AED) {
++    throw fail('NOTHING_TO_PAY', 'This itinerary is free, so there is nothing to pay for. Add a paid activity to book.')
++  }
++  return { items: activities, totalAed, minutes }
++}
++
++async function getPassenger(db, userId) {
++  const { rows } = await db.query(
++    `SELECT u.id, u.name, u.skywards_number, s.tier
++       FROM users u LEFT JOIN skywards_records s ON s.skywards_number = u.skywards_number
++      WHERE u.id = $1`,
++    [userId]
++  )
++  return rows[0]
++}
++
++// Reads everything needed to price and check an itinerary. Nothing is written.
++async function loadQuote(pool, userId, pnr, rawIds) {
++  const ids = parseActivityIds(rawIds)
++  // The connection is rebuilt from the PNR on the server, so flight times are never taken from the browser.
++  const connection = await layoverService.resolveByPnr(pool, pnr)
++
++  const found = await pool.query(
++    `SELECT id, name, category, price_aed, duration_min, travel_min_one_way, zone
++       FROM activities WHERE id = ANY($1::int[])`,
++    [ids]
++  )
++  const byId = new Map(found.rows.map((a) => [a.id, a]))
++  if (byId.size !== ids.length) throw fail('ACTIVITY_NOT_FOUND', 'One of those activities no longer exists.', 404)
++  const activities = ids.map((id) => byId.get(id)) // keep the itinerary order
++
++  // FR4.2: earlier paid bookings on the same connection count towards the time limit
++  const booked = await pool.query(
++    `SELECT a.id, a.name, a.duration_min, a.travel_min_one_way
++       FROM bookings b
++       JOIN connections c ON c.id = b.connection_id
++       JOIN activities a ON a.id = b.activity_id
++      WHERE c.user_id = $1 AND c.inbound_flight_id = $2 AND c.outbound_flight_id = $3
++        AND b.status IN ('paid', 'completed')`,
++    [userId, connection.inbound.id, connection.outbound.id]
++  )
++
++  const quote = validateItinerary({ connection, activities, alreadyBooked: booked.rows })
++  const passenger = await getPassenger(pool, userId)
++  return { connection, passenger, ids, ...quote }
++}
++
++const publicQuote = (q) => ({
++  pnr: q.connection.pnr,
++  cabinClass: q.connection.cabinClass,
++  backAtGate: q.connection.backAtGate,
++  tier: q.passenger.tier ?? null,
++  currency: 'AED',
++  totalAed: q.totalAed,
++  items: q.items.map((a) => ({
++    activityId: a.id,
++    name: a.name,
++    category: a.category,
++    priceAed: a.price_aed,
++    minutes: activityMinutes(a),
++  })),
++})
++
++// POST /checkout/preview: what the passenger will be charged, shown before they leave for Stripe
++async function previewCheckout(pool, userId, { pnr, activityIds }) {
++  return publicQuote(await loadQuote(pool, userId, pnr, activityIds))
++}
++
++const sameSet = (a, b) => a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
++
++// NFR4: a failed or abandoned payment must restart cleanly with no partial or duplicate charge.
++// Looks at this passenger's unpaid checkouts before a new one is created:
++//   - the same itinerary is still open at Stripe  -> reuse it (no second session)
++//   - the same itinerary was already paid at Stripe, webhook not here yet -> go to the confirmation page
++//   - anything else -> expire the Stripe session, then delete its pending rows
++// A pending row is only deleted once its session can no longer be paid.
++async function settlePendingCheckouts(pool, stripe, userId, wantedIds, confirmationUrl) {
++  const { rows } = await pool.query(
++    `SELECT activity_id, stripe_session_id FROM bookings
++      WHERE user_id = $1 AND status = 'pending' AND stripe_session_id IS NOT NULL ORDER BY id`,
++    [userId]
++  )
++  const sessions = new Map()
++  for (const r of rows) {
++    if (!sessions.has(r.stripe_session_id)) sessions.set(r.stripe_session_id, [])
++    sessions.get(r.stripe_session_id).push(r.activity_id)
++  }
++
++  for (const [sessionId, activityIds] of sessions) {
++    let session = null
++    try {
++      session = await stripe.checkout.sessions.retrieve(sessionId)
++    } catch (err) {
++      if (err.code !== 'resource_missing') throw err
++    }
++
++    if (session && session.status === 'complete') {
++      if (sameSet(activityIds, wantedIds)) return { url: confirmationUrl(sessionId), sessionId }
++      continue // already paid: leave its rows for the webhook
++    }
++    if (session && session.status === 'open') {
++      if (sameSet(activityIds, wantedIds)) return { url: session.url, sessionId }
++      try {
++        await stripe.checkout.sessions.expire(sessionId)
++      } catch (err) {
++        if (err.code !== 'resource_missing') throw err // could not expire it: keep the rows, fail safely
++      }
++    }
++    await pool.query(`DELETE FROM bookings WHERE stripe_session_id = $1 AND status = 'pending'`, [sessionId])
++  }
++  return null
++}
++
++async function findOrCreateConnection(client, userId, connection) {
++  const args = [userId, connection.inbound.id, connection.outbound.id, connection.cabinClass]
++  const existing = await client.query(
++    `SELECT id FROM connections
++      WHERE user_id = $1 AND inbound_flight_id = $2 AND outbound_flight_id = $3 AND cabin_class = $4
++      ORDER BY id LIMIT 1`,
++    args
++  )
++  if (existing.rows.length) return existing.rows[0].id
++  const created = await client.query(
++    `INSERT INTO connections (user_id, inbound_flight_id, outbound_flight_id, cabin_class)
++     VALUES ($1, $2, $3, $4) RETURNING id`,
++    args
++  )
++  return created.rows[0].id
++}
++
++// POST /checkout/session
++// 1. work out the amount on the server  2. save one 'pending' booking per activity
++// 3. create ONE Stripe Checkout session  4. save its id on those bookings  -> { url }
++// The webhook later finds the bookings by stripe_session_id and marks them paid.
++async function createCheckoutSession(pool, stripe, userId, { pnr, activityIds }, frontendUrl) {
++  const q = await loadQuote(pool, userId, pnr, activityIds)
++  const base = String(frontendUrl).replace(/\/+$/, '')
++  const confirmationUrl = (id) => `${base}/booking/confirmation?session_id=${encodeURIComponent(id)}`
++
++  const reused = await settlePendingCheckouts(pool, stripe, userId, q.ids, confirmationUrl)
++  if (reused) return reused
++
++  const client = await pool.connect()
++  let session = null
++  try {
++    await client.query('BEGIN')
++    const connectionId = await findOrCreateConnection(client, userId, q.connection)
++
++    const bookingIds = []
++    for (const a of q.items) {
++      const ins = await client.query(
++        `INSERT INTO bookings (user_id, connection_id, activity_id, amount_aed, status)
++         VALUES ($1, $2, $3, $4, 'pending') RETURNING id`,
++        [userId, connectionId, a.id, a.price_aed]
++      )
++      bookingIds.push(ins.rows[0].id)
++    }
++
++    session = await stripe.checkout.sessions.create(
++      {
++        mode: 'payment',
++        // free activities get a booking row but no Stripe line (Stripe does not take zero-price lines)
++        line_items: q.items
++          .filter((a) => a.price_aed > 0)
++          .map((a) => ({
++            quantity: 1,
++            price_data: {
++              currency: CURRENCY,
++              unit_amount: a.price_aed * 100, // AED amounts are in fils
++              product_data: { name: a.name },
++            },
++          })),
++        success_url: `${base}/booking/confirmation?session_id={CHECKOUT_SESSION_ID}`,
++        cancel_url: `${base}/checkout?cancelled=1`,
++        client_reference_id: String(userId),
++        metadata: { user_id: String(userId), booking_ids: bookingIds.join(',') },
++        expires_at: Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60,
++      },
++      // NFR5: tied to the booking rows of this attempt, so a retry of the same call is the same session
++      { idempotencyKey: `checkout-${bookingIds.join('-')}` }
++    )
++
++    await client.query('UPDATE bookings SET stripe_session_id = $1 WHERE id = ANY($2::int[])', [session.id, bookingIds])
++    await client.query('COMMIT')
++    return { url: session.url, sessionId: session.id }
++  } catch (err) {
++    await client.query('ROLLBACK').catch(() => {})
++    if (session) await stripe.checkout.sessions.expire(session.id).catch(() => {}) // nothing saved, so nothing may be paid
++    throw err
++  } finally {
++    client.release()
++  }
++}
++
++// GET /checkout/confirmation?session_id=...
++// Reports what the DATABASE says. 'paid' only appears once the webhook has marked the rows paid,
++// because returning from Stripe is not proof of payment (FR4.1).
++async function getConfirmation(pool, userId, sessionId) {
++  if (!/^cs_[A-Za-z0-9_]+$/.test(String(sessionId || ''))) {
++    throw fail('INVALID_SESSION', 'We could not find that booking.', 404)
++  }
++  // user_id is part of the query, so a passenger can only ever read their own bookings (NFR11)
++  const { rows } = await pool.query(
++    `SELECT b.id, b.amount_aed, b.status, b.card_last4,
++            a.name AS activity_name, a.category, a.duration_min, a.travel_min_one_way,
++            fi.flight_no AS inbound_flight, fo.flight_no AS outbound_flight, c.cabin_class,
++            to_char(fo.scheduled_time, 'YYYY-MM-DD HH24:MI') AS departure_time
++       FROM bookings b
++       JOIN activities a ON a.id = b.activity_id
++       JOIN connections c ON c.id = b.connection_id
++       JOIN flights fi ON fi.id = c.inbound_flight_id
++       JOIN flights fo ON fo.id = c.outbound_flight_id
++      WHERE b.stripe_session_id = $1 AND b.user_id = $2
++      ORDER BY b.id`,
++    [sessionId, userId]
++  )
++  if (!rows.length) throw fail('BOOKING_NOT_FOUND', 'We could not find that booking.', 404)
++
++  const passenger = await getPassenger(pool, userId)
++  const first = rows[0]
++  const gate = new Date(parseFlightTime(first.departure_time).getTime() - C.DEPARTURE_BUFFER_MIN * 60000)
++  const hh = String(gate.getUTCHours()).padStart(2, '0')
++  const mm = String(gate.getUTCMinutes()).padStart(2, '0')
++
++  return {
++    status: rows.every((r) => r.status !== 'pending') ? 'paid' : 'pending',
++    passengerName: passenger.name,
++    skywardsNumber: passenger.skywards_number,
++    tier: passenger.tier ?? null,
++    currency: 'AED',
++    totalAed: rows.reduce((sum, r) => sum + r.amount_aed, 0),
++    cardLast4: rows.find((r) => r.card_last4)?.card_last4?.trim() ?? null,
++    route: `${first.inbound_flight} to ${first.outbound_flight}`,
++    cabinClass: first.cabin_class,
++    backAtGate: `${hh}:${mm}`,
++    bookings: rows.map((r) => ({
++      id: r.id,
++      activityName: r.activity_name,
++      category: r.category,
++      amountAed: r.amount_aed,
++      status: r.status,
++    })),
++  }
++}
++
++module.exports = {
++  MIN_CHARGE_AED,
++  activityMinutes,
++  parseActivityIds,
++  validateItinerary,
++  previewCheckout,
++  createCheckoutSession,
++  getConfirmation,
++}
+diff --git a/server/index.js b/server/index.js
+index d1a08fe..08fcbb3 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -13,5 +13,7 @@ app.get('/health', (req, res) => res.json({ ok: true }))
+ app.use('/auth', require('./routes/PasswordReset')) // each teammate mounts their own router here
+ app.use('/layover', require('./routes/layover'))
+ app.use('/auth', require('./routes/Auth')) // register, login, me (feature/register-login)
++app.use('/checkout', require('./routes/Checkout')) // Stripe Checkout session + confirmation (passenger)
++app.use('/admin', require('./routes/Admin')) // read-only bookings table (admin)
+ 
+ app.listen(process.env.PORT || 4000, () => console.log('API running'))
+\ No newline at end of file
+diff --git a/server/lib/stripe.js b/server/lib/stripe.js
+new file mode 100644
+index 0000000..01d6059
+--- /dev/null
++++ b/server/lib/stripe.js
+@@ -0,0 +1,20 @@
++const { LayoverError } = require('../layover/errors')
++
++let client
++
++// One shared Stripe client. maxNetworkRetries gives NFR5: the SDK retries failed calls up to 3 times
++// and re-sends the same idempotency key, so a retry can never create a second session or charge.
++function getStripe() {
++  const key = process.env.STRIPE_SECRET_KEY
++  if (!key) {
++    throw new LayoverError('PAYMENTS_UNAVAILABLE', 'Payments are not available right now.', 503)
++  }
++  // DR2: no real payment is ever processed. Refuse anything that is not a test-mode key.
++  if (!key.startsWith('sk_test_')) {
++    throw new LayoverError('PAYMENTS_UNAVAILABLE', 'Payments are only available in test mode.', 503)
++  }
++  if (!client) client = require('stripe')(key, { maxNetworkRetries: 3 })
++  return client
++}
++
++module.exports = { getStripe }
+diff --git a/server/routes/Admin.js b/server/routes/Admin.js
+new file mode 100644
+index 0000000..89d89bd
+--- /dev/null
++++ b/server/routes/Admin.js
+@@ -0,0 +1,58 @@
++const express = require('express')
++const pool = require('../db')
++const { requireAuth, requireRole } = require('../middleware/auth')
++const { LayoverError } = require('../layover/errors')
++const { buildBookingsFilter, ROW_LIMIT } = require('../admin/bookingsQuery')
++
++const router = express.Router()
++
++// NFR11 / FR1.5: admin only. There is deliberately no POST, PUT, PATCH or DELETE in this file:
++// the admin view is strictly read-only (FR4.5) and status is set by the system, never by hand (FR4.6).
++router.use(requireAuth, requireRole('admin'))
++
++// GET /admin/bookings?search=&status=&tier=&category=
++router.get('/bookings', async (req, res) => {
++  try {
++    const { where, params } = buildBookingsFilter(req.query)
++    const { rows } = await pool.query(
++      `SELECT b.id, u.name AS passenger_name, u.email, u.skywards_number, s.tier,
++              a.name AS activity_name, a.category, b.amount_aed, b.status, b.card_last4,
++              fi.flight_no AS inbound_flight, fo.flight_no AS outbound_flight, c.cabin_class,
++              to_char(b.created_at, 'YYYY-MM-DD HH24:MI') AS booked_at
++         FROM bookings b
++         JOIN users u ON u.id = b.user_id
++         LEFT JOIN skywards_records s ON s.skywards_number = u.skywards_number
++         JOIN activities a ON a.id = b.activity_id
++         JOIN connections c ON c.id = b.connection_id
++         JOIN flights fi ON fi.id = c.inbound_flight_id
++         JOIN flights fo ON fo.id = c.outbound_flight_id
++        WHERE ${where}
++        ORDER BY b.created_at DESC, b.id DESC
++        LIMIT ${ROW_LIMIT + 1}`,
++      params
++    )
++    const truncated = rows.length > ROW_LIMIT
++    const list = rows.slice(0, ROW_LIMIT).map((r) => ({
++      id: r.id,
++      passengerName: r.passenger_name,
++      email: r.email,
++      skywardsNumber: r.skywards_number,
++      tier: r.tier ?? null,
++      activityName: r.activity_name,
++      category: r.category,
++      amountAed: r.amount_aed,
++      status: r.status,
++      cardLast4: r.card_last4 ? r.card_last4.trim() : null,
++      route: `${r.inbound_flight} to ${r.outbound_flight}`,
++      cabinClass: r.cabin_class,
++      bookedAt: r.booked_at,
++    }))
++    res.json({ bookings: list, count: list.length, truncated })
++  } catch (err) {
++    if (err instanceof LayoverError) return res.status(err.status).json({ error: err.message, code: err.code })
++    console.error('Admin bookings error:', err.message)
++    res.status(500).json({ error: 'Something went wrong. Try again.' })
++  }
++})
++
++module.exports = router
+diff --git a/server/routes/Checkout.js b/server/routes/Checkout.js
+new file mode 100644
+index 0000000..f472387
+--- /dev/null
++++ b/server/routes/Checkout.js
+@@ -0,0 +1,42 @@
++const express = require('express')
++const pool = require('../db')
++const { requireAuth, requireRole } = require('../middleware/auth')
++const { LayoverError } = require('../layover/errors')
++const { getStripe } = require('../lib/stripe')
++const checkout = require('../checkout/checkoutService')
++
++const router = express.Router()
++
++// NFR11 / FR1.5: booking and payment are passenger-only, and every query is scoped to req.user.id
++router.use(requireAuth, requireRole('passenger'))
++
++const handle = (fn) => async (req, res) => {
++  try {
++    res.json(await fn(req))
++  } catch (err) {
++    if (err instanceof LayoverError) {
++      return res.status(err.status).json({ error: err.message, code: err.code })
++    }
++    console.error('Checkout error:', err.message)
++    res.status(500).json({ error: 'Something went wrong. Try again.' })
++  }
++}
++
++// Where Stripe sends the passenger back to: our Vercel site. Set FRONTEND_URL in Railway.
++const frontendUrl = () => process.env.FRONTEND_URL || 'http://localhost:5173'
++
++// POST /checkout/preview  { pnr, activityIds }
++// -> the server-calculated total and line items, for the review screen
++router.post('/preview', handle((req) => checkout.previewCheckout(pool, req.user.id, req.body || {})))
++
++// POST /checkout/session  { pnr, activityIds }
++// -> { url }  the Stripe-hosted checkout page. The amount is never read from the request.
++router.post('/session', handle((req) =>
++  checkout.createCheckoutSession(pool, getStripe(), req.user.id, req.body || {}, frontendUrl())
++))
++
++// GET /checkout/confirmation?session_id=cs_...
++// -> the booking summary. status stays 'pending' until the webhook has marked it paid.
++router.get('/confirmation', handle((req) => checkout.getConfirmation(pool, req.user.id, req.query.session_id)))
++
++module.exports = router
+diff --git a/server/tests/checkout.test.js b/server/tests/checkout.test.js
+new file mode 100644
+index 0000000..6eebee1
+--- /dev/null
++++ b/server/tests/checkout.test.js
+@@ -0,0 +1,83 @@
++const { test } = require('node:test')
++const assert = require('node:assert')
++const { parseActivityIds, validateItinerary, activityMinutes } = require('../checkout/checkoutService')
++const { buildBookingsFilter } = require('../admin/bookingsQuery')
++
++const full = { bookable: true, state: 'full', usableMinutes: 320 }
++const act = (o) => ({ id: 1, name: 'A', price_aed: 100, duration_min: 60, travel_min_one_way: 30, zone: 'landside', ...o })
++
++test('activityMinutes is the activity plus travel both ways', () => {
++  assert.strictEqual(activityMinutes(act({ duration_min: 150, travel_min_one_way: 40 })), 230)
++})
++
++test('parseActivityIds removes duplicates and rejects empty or bad input', () => {
++  assert.deepStrictEqual(parseActivityIds([3, '3', 5]), [3, 5])
++  assert.throws(() => parseActivityIds([]), { code: 'NO_ACTIVITIES' })
++  assert.throws(() => parseActivityIds(undefined), { code: 'NO_ACTIVITIES' })
++  assert.throws(() => parseActivityIds([1, 'x']), { code: 'INVALID_ACTIVITIES' })
++  assert.throws(() => parseActivityIds([-2]), { code: 'INVALID_ACTIVITIES' })
++})
++
++test('the total is the sum of database prices', () => {
++  const r = validateItinerary({ connection: full, activities: [act({ id: 1, price_aed: 120 }), act({ id: 2, price_aed: 45, duration_min: 30 })] })
++  assert.strictEqual(r.totalAed, 165)
++})
++
++test('a caution (too short) layover cannot be booked', () => {
++  const c = { bookable: false, state: 'caution', usableMinutes: 30 }
++  assert.throws(() => validateItinerary({ connection: c, activities: [act()] }), { code: 'LAYOVER_TOO_SHORT' })
++})
++
++test('an airside-only layover rejects landside activities', () => {
++  const c = { bookable: true, state: 'airside_only', usableMinutes: 80 }
++  assert.throws(() => validateItinerary({ connection: c, activities: [act({ zone: 'landside' })] }), { code: 'NOT_AIRSIDE' })
++  const ok = validateItinerary({ connection: c, activities: [act({ zone: 'airside', travel_min_one_way: 0, duration_min: 45 })] })
++  assert.strictEqual(ok.totalAed, 100)
++})
++
++test('an itinerary longer than the usable time is refused (FR2.5)', () => {
++  const c = { ...full, usableMinutes: 100 }
++  assert.throws(() => validateItinerary({ connection: c, activities: [act()] }), { code: 'DOES_NOT_FIT' }) // 60 + 60 = 120 > 100
++})
++
++test('earlier paid bookings count towards the time limit and cannot be booked twice (FR4.2)', () => {
++  const c = { ...full, usableMinutes: 200 }
++  const earlier = [act({ id: 9, name: 'Earlier' })] // 120 min
++  assert.throws(() => validateItinerary({ connection: c, activities: [act({ id: 2 })], alreadyBooked: earlier }), { code: 'DOES_NOT_FIT' })
++  assert.throws(() => validateItinerary({ connection: c, activities: [act({ id: 9 })], alreadyBooked: earlier }), { code: 'ALREADY_BOOKED' })
++})
++
++test('a free-only itinerary cannot go to Stripe, a mixed one can', () => {
++  const free = act({ id: 4, price_aed: 0, duration_min: 45, travel_min_one_way: 0, zone: 'airside' })
++  assert.throws(() => validateItinerary({ connection: full, activities: [free] }), { code: 'NOTHING_TO_PAY' })
++  const r = validateItinerary({ connection: full, activities: [free, act({ id: 5, price_aed: 20 })] })
++  assert.strictEqual(r.totalAed, 20)
++})
++
++test('admin filter: no input shows paid and completed only', () => {
++  const f = buildBookingsFilter({})
++  assert.deepStrictEqual(f.params, [['paid', 'completed']])
++})
++
++test('admin filter: status, tier and category are allow-listed', () => {
++  const f = buildBookingsFilter({ status: 'completed', tier: 'Gold', category: 'food' })
++  assert.deepStrictEqual(f.params, [['completed'], 'Gold', 'food'])
++  assert.throws(() => buildBookingsFilter({ status: 'pending' }), { code: 'INVALID_FILTER' })
++  assert.throws(() => buildBookingsFilter({ tier: "Gold'; DROP TABLE users;--" }), { code: 'INVALID_FILTER' })
++})
++
++test('admin filter: search is parameterised, ignores spaces in Skywards numbers and escapes wildcards', () => {
++  const f = buildBookingsFilter({ search: 'EK 0000 0001' })
++  assert.ok(!f.where.includes('EK 0000'))
++  assert.strictEqual(f.params[1], '%EK 0000 0001%')
++  assert.strictEqual(f.params[2], '%EK00000001%')
++  assert.strictEqual(buildBookingsFilter({ search: '100%_' }).params[1], '%100\\%\\_%')
++})
++
++test('admin filter: a 4-digit search also matches the card, "#12" matches the booking id', () => {
++  assert.ok(buildBookingsFilter({ search: '4242' }).where.includes('b.card_last4'))
++  const f = buildBookingsFilter({ search: '#12' })
++  assert.ok(f.where.includes('b.id ='))
++  assert.ok(f.params.includes(12))
++  assert.ok(!buildBookingsFilter({ search: 'souk' }).where.includes('b.id ='))
++})
+-- 
+2.43.0
+

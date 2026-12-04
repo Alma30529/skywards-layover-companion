@@ -1,9 +1,10 @@
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import ItineraryScreen from '../itinerary/ItineraryScreen'
-import { loadLayover } from '../layover/layoverStorage'
+import { loadLayover, saveLayover } from '../layover/layoverStorage'
 
 // Hands the layover result from the connection screen to the itinerary builder.
 export default function ItineraryPage() {
+  const navigate = useNavigate()
   const saved = loadLayover()
 
   if (!saved?.activities || saved.usableMinutes == null) {
@@ -25,6 +26,12 @@ export default function ItineraryPage() {
       departureTime={saved.departureTime}
       activities={saved.activities}
       initialCategories={saved.categories}
+      initialItineraryIds={saved.itineraryIds}
+      onItineraryChange={(ids) => saveLayover({ ...saved, itineraryIds: ids })}
+      onProceed={(ids) => {
+        saveLayover({ ...saved, itineraryIds: ids })
+        navigate('/checkout') // review the server-calculated total, then pay with Stripe
+      }}
     />
   )
 }
