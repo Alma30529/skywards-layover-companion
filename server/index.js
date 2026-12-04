@@ -12,6 +12,7 @@ app.use(express.json())
 app.get('/health', (req, res) => res.json({ ok: true }))
 app.use('/auth', require('./routes/PasswordReset')) // each teammate mounts their own router here
 app.use('/layover', require('./routes/layover'))
+app.use('/points', require('./routes/Points')) // points ledger (US-12)
 app.use('/auth', require('./routes/Auth')) // register, login, me (feature/register-login)
 
 app.listen(process.env.PORT || 4000, () => console.log('API running'))
