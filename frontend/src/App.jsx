@@ -12,6 +12,9 @@ import EnterCode from './pages/EnterCode'
 import ResetPassword from './pages/ResetPassword'
 import ConnectionSelect from './pages/ConnectionSelect'
 import ItineraryPage from './pages/ItineraryPage'
+import Profile from './pages/Profile'
+import PointsLedger from './pages/PointsLedger'
+import ChangePassword from './pages/ChangePassword'
 
 export default function App() {
   return (
@@ -32,6 +35,9 @@ export default function App() {
             <Route path="/passenger" element={<PassengerHome />} />
             <Route path="/layover" element={<ConnectionSelect />} />
             <Route path="/itinerary" element={<ItineraryPage />} />
+            <Route path="/profile" element={<Profile />} />
+            <Route path="/points" element={<PointsLedger />} />
+            <Route path="/change-password" element={<ChangePassword />} />
           </Route>
 
           {/* Admin screens: add new admin routes inside this block */}

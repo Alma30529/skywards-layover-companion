@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { AuthContext } from './AuthContext'
 import {
   clearToken,
@@ -47,8 +47,15 @@ export default function AuthProvider({ children }) {
     setUser(null)
   }
 
+  // Re-read the profile from the server (e.g. points change after an activity is completed)
+  const refreshUser = useCallback(async () => {
+    const r = await fetchMe()
+    if (r.ok) setUser(r.data.user)
+    return r
+  }, [])
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   )
