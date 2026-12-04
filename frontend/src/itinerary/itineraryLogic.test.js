@@ -14,6 +14,8 @@ import {
   addActivity,
   removeActivity,
   rebuildItinerary,
+  buildMapUrl,
+  buildMapLink,
   parseFlightTime,
   getBackAtGateTime,
   formatTime,
@@ -225,4 +227,83 @@ test("TC-025 unknown and repeated saved ids are ignored", () => {
 
 test("TC-026 nothing saved gives an empty itinerary", () => {
   assert.deepStrictEqual(rebuildItinerary(undefined, seedActivities, 320), []);
+});
+
+// map of the stops (FR3.5)
+
+function getMapParts(itinerary) {
+  const url = new URL(buildMapUrl(itinerary, "TESTKEY"));
+  return { path: url.pathname, params: url.searchParams };
+}
+
+test("TC-027 one landside stop shows the route from the airport to it", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const map = getMapParts([karama]);
+  assert.strictEqual(map.path, "/maps/embed/v1/directions");
+  assert.strictEqual(map.params.get("origin"), "Dubai International Airport");
+  assert.strictEqual(map.params.get("destination"), karama.latitude + "," + karama.longitude);
+  assert.strictEqual(map.params.get("waypoints"), null);
+});
+
+test("TC-028 several landside stops are shown in the order they were added", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const souks = getActivity("Old Dubai Souks Walk");
+  const map = getMapParts([karama, souks]);
+  assert.strictEqual(map.params.get("destination"), souks.latitude + "," + souks.longitude);
+  assert.strictEqual(map.params.get("waypoints"), karama.latitude + "," + karama.longitude);
+});
+
+test("TC-029 airside activities are shown at the airport, not as separate stops", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const map = getMapParts([getActivity("Airport Art and Heritage Walk"), karama]);
+  assert.strictEqual(map.params.get("destination"), karama.latitude + "," + karama.longitude);
+  assert.strictEqual(map.params.get("waypoints"), null);
+});
+
+test("TC-030 only airside activities show the airport", () => {
+  const map = getMapParts([getActivity("Airside Duty Free Browse")]);
+  assert.strictEqual(map.path, "/maps/embed/v1/place");
+  assert.strictEqual(map.params.get("q"), "Dubai International Airport");
+});
+
+test("TC-031 no activities gives no map", () => {
+  assert.strictEqual(buildMapUrl([], "TESTKEY"), "");
+});
+
+// map without a key (the plain Google Maps embed)
+
+test("TC-032 without a key one landside stop shows the route from the airport", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const url = new URL(buildMapUrl([karama], ""));
+  assert.strictEqual(url.hostname, "maps.google.com");
+  assert.strictEqual(url.searchParams.get("output"), "embed");
+  assert.strictEqual(url.searchParams.get("saddr"), "Dubai International Airport");
+  assert.strictEqual(url.searchParams.get("daddr"), karama.latitude + "," + karama.longitude);
+  assert.strictEqual(url.searchParams.get("key"), null);
+});
+
+test("TC-033 without a key several stops are shown in the order they were added", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const souks = getActivity("Old Dubai Souks Walk");
+  const url = new URL(buildMapUrl([karama, souks], ""));
+  const expected = karama.latitude + "," + karama.longitude + " to:" + souks.latitude + "," + souks.longitude;
+  assert.strictEqual(url.searchParams.get("daddr"), expected);
+});
+
+test("TC-034 without a key only airside activities show the airport", () => {
+  const url = new URL(buildMapUrl([getActivity("Airside Duty Free Browse")], ""));
+  assert.strictEqual(url.searchParams.get("q"), "Dubai International Airport");
+});
+
+test("TC-035 the Open in Google Maps link lists every landside stop", () => {
+  const karama = getActivity("Karama Street Food Crawl");
+  const souks = getActivity("Old Dubai Souks Walk");
+  const url = new URL(buildMapLink([karama, souks]));
+  assert.strictEqual(url.searchParams.get("origin"), "Dubai International Airport");
+  assert.strictEqual(url.searchParams.get("destination"), souks.latitude + "," + souks.longitude);
+  assert.strictEqual(url.searchParams.get("waypoints"), karama.latitude + "," + karama.longitude);
+});
+
+test("TC-036 no activities gives no map link", () => {
+  assert.strictEqual(buildMapLink([]), "");
 });

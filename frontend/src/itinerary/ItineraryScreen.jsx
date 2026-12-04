@@ -10,6 +10,8 @@ import {
   addActivity,
   removeActivity,
   rebuildItinerary,
+  buildMapUrl,
+  buildMapLink,
   getBackAtGateTime,
   formatTime,
   formatMinutes,
@@ -25,6 +27,7 @@ function ItineraryScreen({
   activities = seedActivities,
   initialCategories = [],
   initialItineraryIds = [],
+  mapKey = import.meta.env.VITE_GOOGLE_MAPS_KEY,
   onItineraryChange,
   onProceed,
 }) {
@@ -228,6 +231,29 @@ function ItineraryScreen({
             </p>
             <p className="text-xs text-slate-600">Times include travel to and from the airport.</p>
           </div>
+
+          {itinerary.length > 0 && (
+            <div className="mt-4 rounded border p-3">
+              <h2 className="font-semibold">Map</h2>
+              <iframe
+                title="Map of your stops"
+                className="mt-2 h-56 w-full rounded border"
+                loading="lazy"
+                src={buildMapUrl(itinerary, mapKey)}
+              ></iframe>
+              <a
+                className="mt-1 inline-flex min-h-[44px] items-center text-sm underline"
+                href={buildMapLink(itinerary)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Open in Google Maps
+              </a>
+              <p className="mt-1 text-xs text-slate-600">
+                Your trip starts at Dubai International Airport. Airport activities are at the airport.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
