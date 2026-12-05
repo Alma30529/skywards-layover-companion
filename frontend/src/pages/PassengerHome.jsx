@@ -23,6 +23,12 @@ export default function PassengerHome() {
       >
         My profile
       </Link>
+      <Link
+        to="/bookings"
+        className="mt-3 flex h-11 w-full items-center justify-center rounded-lg border border-gray-800 font-medium"
+      >
+        My bookings
+      </Link>
       <button onClick={logout} className="mt-3 h-11 w-full rounded-lg border border-gray-800 font-medium">
         Log out
       </button>
