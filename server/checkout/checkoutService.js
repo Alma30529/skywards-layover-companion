@@ -1,3 +1,4 @@
+const { randomUUID } = require('crypto')
 const { LayoverError } = require('../layover/errors')
 const C = require('../layover/constants')
 const { parseFlightTime } = require('../layover/layoverCalculator')
@@ -222,7 +223,7 @@ async function createCheckoutSession(pool, stripe, userId, { pnr, activityIds },
         expires_at: Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60,
       },
       // NFR5: tied to the booking rows of this attempt, so a retry of the same call is the same session
-      { idempotencyKey: `checkout-${bookingIds.join('-')}` }
+      { idempotencyKey: `checkout-${bookingIds.join('-')}-${randomUUID()}` }
     )
 
     await client.query('UPDATE bookings SET stripe_session_id = $1 WHERE id = ANY($2::int[])', [session.id, bookingIds])
