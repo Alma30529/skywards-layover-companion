@@ -38,11 +38,11 @@ BEGIN
   SELECT s.points_balance INTO base
     FROM skywards_records s JOIN users u ON u.skywards_number = s.skywards_number WHERE u.id = uid;
 
-  -- demo rule: 1 point per AED spent
+  -- flat points rule (FR4.3 / US-11): 100 points per completed booking
   INSERT INTO points_ledger (user_id, booking_id, points, balance_after, created_at)
-  VALUES (uid, b1, 120, base + 120,      TIMESTAMP '2026-12-01 10:00'),
-         (uid, b2,  25, base + 120 + 25, TIMESTAMP '2026-12-02 11:00');
+  VALUES (uid, b1, 100, base + 100,       TIMESTAMP '2026-12-01 10:00'),
+         (uid, b2, 100, base + 100 + 100, TIMESTAMP '2026-12-02 11:00');
 
-  UPDATE skywards_records SET points_balance = base + 120 + 25
+  UPDATE skywards_records SET points_balance = base + 100 + 100
    WHERE skywards_number = (SELECT skywards_number FROM users WHERE id = uid);
 END $$;
