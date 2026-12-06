@@ -64,7 +64,7 @@ CREATE TABLE activities (
   id              SERIAL PRIMARY KEY,
   name            TEXT NOT NULL,
   description     TEXT,
-  category        TEXT NOT NULL CHECK (category IN ('culture','food','shopping','relaxation')),
+  category        TEXT NOT NULL CHECK (category IN ('culture','food','shopping','relaxation','hotel','taxi')),
   price_aed       INTEGER NOT NULL,
   duration_min    INTEGER NOT NULL,
   travel_min_one_way INTEGER NOT NULL DEFAULT 0,  -- 0 for airside
