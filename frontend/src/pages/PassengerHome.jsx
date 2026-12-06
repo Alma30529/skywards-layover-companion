@@ -18,6 +18,18 @@ export default function PassengerHome() {
         Plan your layover
       </Link>
       <Link
+        to="/hotels"
+        className="mt-3 flex h-11 w-full items-center justify-center rounded-lg border border-red-700 font-medium text-red-700"
+      >
+        Book a hotel
+      </Link>
+      <Link
+        to="/taxis"
+        className="mt-3 flex h-11 w-full items-center justify-center rounded-lg border border-red-700 font-medium text-red-700"
+      >
+        Book a taxi
+      </Link>
+      <Link
         to="/profile"
         className="mt-3 flex h-11 w-full items-center justify-center rounded-lg border border-gray-800 font-medium"
       >

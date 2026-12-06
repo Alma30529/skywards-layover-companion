@@ -4,6 +4,7 @@ const { requireAuth, requireRole } = require('../middleware/auth')
 const { LayoverError } = require('../layover/errors')
 const { normalizeCategories, filterActivities } = require('../layover/categoryFilter')
 const service = require('../layover/connectionService')
+const C = require('../layover/constants')
 
 const router = express.Router()
 
@@ -43,6 +44,17 @@ router.post('/activities', handle(async (req) => {
   const all = await service.listActivities(pool)
   const activities = filterActivities(all, categories, connection.state)
   return { connection, categories, activities, noMatch: connection.bookable && activities.length === 0 }
+}))
+
+// GET /layover/catalog?category=hotel|taxi
+// -> standalone add-ons (hotels or airport taxis) from the activities table
+router.get('/catalog', handle(async (req) => {
+  const category = String(req.query.category || '').trim().toLowerCase()
+  if (!C.ADDON_CATEGORIES.includes(category)) {
+    throw new LayoverError('INVALID_CATEGORY', 'Choose hotel or taxi.')
+  }
+  const all = await service.listActivities(pool)
+  return { items: all.filter((a) => a.category === category) }
 }))
 
 module.exports = router

@@ -19,6 +19,7 @@ import Profile from './pages/Profile'
 import PointsLedger from './pages/PointsLedger'
 import ChangePassword from './pages/ChangePassword'
 import MyBookings from './pages/MyBookings'
+import AddonBookingPage from './pages/AddonBookingPage'
 
 export default function App() {
   return (
@@ -40,6 +41,8 @@ export default function App() {
             <Route path="/layover" element={<ConnectionSelect />} />
             <Route path="/itinerary" element={<ItineraryPage />} />
             <Route path="/bookings" element={<MyBookings />} />
+            <Route path="/hotels" element={<AddonBookingPage category="hotel" />} />
+            <Route path="/taxis" element={<AddonBookingPage category="taxi" />} />  
 <Route path="/checkout" element={<CheckoutPage />} />
 <Route path="/booking/confirmation" element={<BookingConfirmation />} />
 <Route path="/profile" element={<Profile />} />

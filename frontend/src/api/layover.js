@@ -30,3 +30,5 @@ export const getFlights = () => request('/layover/flights')
 export const lookupPnr = (pnr) => post('/layover/pnr', { pnr })
 export const calculateConnection = (selection) => post('/layover/calculate', selection)
 export const getMatchingActivities = (selection) => post('/layover/activities', selection)
+export const getCatalog = (category) =>
+  request(`/layover/catalog?category=${encodeURIComponent(category)}`)

@@ -1,20 +1,21 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { createCheckoutSession, previewCheckout } from '../api/checkout'
 import { loadLayover } from '../layover/layoverStorage'
 import { formatMinutes } from '../itinerary/itineraryLogic'
 import { useAuth } from '../auth/useAuth'
 import TierBadge from '../components/TierBadge'
 
-// "Proceed to book" on /itinerary lands here. The total shown is calculated by the server,
-// and "Pay with Stripe" sends the passenger to Stripe's hosted checkout.
 export default function CheckoutPage() {
   const { user } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const [params] = useSearchParams()
   const saved = loadLayover()
-  const pnr = saved?.pnr
-  const activityIds = saved?.itineraryIds ?? []
+
+  const pnr = location.state?.pnr || saved?.pnr
+  const activityIds = location.state?.activityIds ?? saved?.itineraryIds ?? []
+  const backTo = location.state?.backTo || '/itinerary'
   const missing = !pnr || activityIds.length === 0
 
   const [quote, setQuote] = useState(null)
@@ -44,20 +45,22 @@ export default function CheckoutPage() {
       setError(r.data.error)
       return
     }
-    window.location.assign(r.data.url) // Stripe-hosted page; it returns to /booking/confirmation
+    window.location.assign(r.data.url)
   }
 
   if (missing) {
     return (
       <main className="mx-auto min-h-screen max-w-md bg-stone-50 p-6">
         <h1 className="text-2xl font-bold">Nothing to book yet</h1>
-        <p className="mt-2 text-stone-600">Add at least one activity to your itinerary first.</p>
-        <Link to="/itinerary" className="mt-4 inline-flex min-h-11 items-center font-semibold text-red-700 underline">
-          Back to your itinerary
+        <p className="mt-2 text-stone-600">Select an activity, hotel, or taxi first.</p>
+        <Link to="/passenger" className="mt-4 inline-flex min-h-11 items-center font-semibold text-red-700 underline">
+          Back to home
         </Link>
       </main>
     )
   }
+
+  const isAddon = (cat) => cat === 'hotel' || cat === 'taxi'
 
   return (
     <main className="mx-auto min-h-screen max-w-md bg-stone-50 px-5 py-6 text-stone-900">
@@ -88,10 +91,16 @@ export default function CheckoutPage() {
                 <div>
                   <p className="font-medium">{item.name}</p>
                   <p className="text-xs capitalize text-stone-600">
-                    {item.category} · {formatMinutes(item.minutes)} with travel
+                    {isAddon(item.category)
+                      ? item.category === 'hotel'
+                        ? 'Layover hotel stay'
+                        : 'Airport taxi transfer'
+                      : `${item.category} · ${formatMinutes(item.minutes)} with travel`}
                   </p>
                 </div>
-                <p className="whitespace-nowrap font-medium">{item.priceAed === 0 ? 'Free' : `AED ${item.priceAed}`}</p>
+                <p className="whitespace-nowrap font-medium">
+                  {item.priceAed === 0 ? 'Free' : `AED ${item.priceAed}`}
+                </p>
               </li>
             ))}
           </ul>
@@ -113,10 +122,10 @@ export default function CheckoutPage() {
       </button>
       <button
         type="button"
-        onClick={() => navigate('/itinerary')}
+        onClick={() => navigate(backTo)}
         className="mt-2 min-h-11 w-full rounded-md border border-stone-400 px-4 font-semibold"
       >
-        Back to itinerary
+        Back
       </button>
 
       <p className="mt-4 text-xs text-stone-600">
