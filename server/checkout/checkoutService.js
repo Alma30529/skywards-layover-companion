@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto')
 const { LayoverError } = require('../layover/errors')
 const C = require('../layover/constants')
+const ADDON_CATEGORIES = ['hotel', 'taxi']
 const { parseFlightTime } = require('../layover/layoverCalculator')
 const layoverService = require('../layover/connectionService')
 
@@ -38,7 +39,10 @@ function validateItinerary({ connection, activities, alreadyBooked = [] }) {
   const repeat = activities.find((a) => bookedIds.has(a.id))
   if (repeat) throw fail('ALREADY_BOOKED', `You have already booked ${repeat.name} for this layover.`, 409)
 
-  const minutes = [...alreadyBooked, ...activities].reduce((sum, a) => sum + activityMinutes(a), 0)
+  const isTimedActivity = (a) => !ADDON_CATEGORIES.includes(a.category)  
+  const minutes = [...alreadyBooked, ...activities]
+    .filter(isTimedActivity)
+    .reduce((sum, a) => sum + activityMinutes(a), 0)
   if (minutes > connection.usableMinutes) {
     throw fail('DOES_NOT_FIT', 'These activities do not fit in your free time. Remove one and try again.')
   }
@@ -77,7 +81,7 @@ async function loadQuote(pool, userId, pnr, rawIds) {
 
   // FR4.2: earlier paid bookings on the same connection count towards the time limit
   const booked = await pool.query(
-    `SELECT a.id, a.name, a.duration_min, a.travel_min_one_way
+    `SELECT a.id, a.name, a.category, a.duration_min, a.travel_min_one_way
        FROM bookings b
        JOIN connections c ON c.id = b.connection_id
        JOIN activities a ON a.id = b.activity_id

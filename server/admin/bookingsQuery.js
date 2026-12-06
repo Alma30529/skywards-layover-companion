@@ -3,7 +3,7 @@ const { LayoverError } = require('../layover/errors')
 // Admin sees only bookings that have really been paid (FR4.6: status is Paid or Completed).
 const STATUSES = ['paid', 'completed']
 const TIERS = ['Blue', 'Silver', 'Gold', 'Platinum']
-const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation']
+const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation', 'hotel', 'taxi']
 const ROW_LIMIT = 500
 
 // "100%" must search for the text 100%, not match everything
