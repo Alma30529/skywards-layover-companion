@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto')
 const { LayoverError } = require('../layover/errors')
 const C = require('../layover/constants')
+const ADDON_CATEGORIES = ['hotel', 'taxi']
 const { parseFlightTime } = require('../layover/layoverCalculator')
 const layoverService = require('../layover/connectionService')
 
@@ -38,7 +39,7 @@ function validateItinerary({ connection, activities, alreadyBooked = [] }) {
   const repeat = activities.find((a) => bookedIds.has(a.id))
   if (repeat) throw fail('ALREADY_BOOKED', `You have already booked ${repeat.name} for this layover.`, 409)
 
-  const isTimedActivity = (a) => !C.ADDON_CATEGORIES.includes(a.category)
+  const isTimedActivity = (a) => !ADDON_CATEGORIES.includes(a.category)  
   const minutes = [...alreadyBooked, ...activities]
     .filter(isTimedActivity)
     .reduce((sum, a) => sum + activityMinutes(a), 0)

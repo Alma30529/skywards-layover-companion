@@ -4,7 +4,7 @@ import { getAdminBookings } from '../api/admin'
 import TierBadge from '../components/TierBadge'
 
 const TIERS = ['Blue', 'Silver', 'Gold', 'Platinum']
-const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation']
+const CATEGORIES = ['culture', 'food', 'shopping', 'relaxation', 'hotel', 'taxi']
 const STATUS_STYLE = {
   paid: 'bg-sky-100 text-sky-900',
   completed: 'bg-emerald-100 text-emerald-900',
