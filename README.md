@@ -53,7 +53,7 @@ The frontend calls `http://localhost:4000` unless `VITE_API_URL` is set.
 
 ## Deployment
 - Frontend: Vercel, root directory `frontend`, redeploys on every merge to `main`. Env var `VITE_API_URL` points to the backend.
-- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL` (the Vercel site, used for the Stripe success and cancel pages).
+- Backend: Railway, root directory `server`. Env vars: `DATABASE_URL`, `CORS_ORIGIN`, `OTP_SECRET`, `DEMO_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, `JWT_SECRET` (the Vercel site, used for the Stripe success and cancel pages).
 - Database: Railway Postgres, loaded from `db/schema.sql` and `db/seed.sql`.
 
 ## Demo logins (mock data only)
@@ -112,6 +112,11 @@ Passenger flow: `/itinerary` "Proceed to book" -> `/checkout` (review, total cal
 - The session creates one `pending` booking per activity and saves `session.id` in `bookings.stripe_session_id`. The webhook then marks them `paid`.
 - `GET /checkout/confirmation?session_id=...` returns the passenger's own booking summary (404 for anyone else's).
 - Admin: `GET /admin/bookings?search=&status=&tier=&category=` (admin only, read-only, shows paid and completed bookings). Search matches passenger name, email, Skywards number, activity name, flight number, booking `#id` and the last 4 card digits. Filters: status, tier, activity category.
+
+## Hotels and taxis
+Hotels and airport taxis are rows in the `activities` table with the categories `hotel` and `taxi` (activity ids 25 to 32), shown on their own pages, not in the sightseeing itinerary. Airside transit rooms are available from 60 usable minutes, everything landside needs 120+.
+
+**Existing database (Railway or a local DB made before this change):** run `db/transport-stay.sql` once. It widens the category check and inserts the 5 hotel and 3 taxi rows. Do not run it twice, because the inserts are not repeatable. Fresh databases get the same result from `schema.sql` and `seed.sql`.
 
 ## Branch rules
 - Never push directly to `main`.
