@@ -10,6 +10,5 @@ module.exports = {
     CAUTION: 'caution',
   },
   CABIN_CLASSES: ['Economy', 'Business', 'First'],
-  CATEGORIES: ['culture', 'food', 'shopping', 'relaxation', 'hotel', 'taxi'],
-  ADDON_CATEGORIES: ['hotel', 'taxi'],
+  CATEGORIES: ['culture', 'food', 'shopping', 'relaxation'],
 }
