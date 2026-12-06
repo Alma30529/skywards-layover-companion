@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { getCatalog, lookupPnr, NETWORK_MESSAGE } from '../api/layover'
 import { loadLayover, saveLayover } from '../layover/layoverStorage'
@@ -13,7 +13,7 @@ const COPY = {
   },
   taxi: {
     title: 'Book an airport taxi',
-    subtitle: 'Pre-book a one-way or round-trip airport taxi transfer between DXB and Dubai.',
+    subtitle: 'Pre-book a round-trip airport taxi transfer between DXB and Dubai.',
     empty: 'No taxi options are available right now.',
     cta: 'Continue to taxi checkout',
     path: '/taxis',
@@ -42,7 +42,6 @@ export default function AddonBookingPage({ category }) {
       if (cancelled) return
       if (r.ok) {
         setItems(r.data.items || [])
-        if (r.data.items?.length) setSelectedId(r.data.items[0].id)
       } else {
         setError(r.status === 0 ? NETWORK_MESSAGE : r.data.error || 'Could not load options.')
       }
@@ -57,12 +56,47 @@ export default function AddonBookingPage({ category }) {
     if (!pnr) return
     let cancelled = false
     lookupPnr(pnr).then((r) => {
-      if (!cancelled && r.ok) setFlightInfo(r.data)
+      if (cancelled) return
+      if (r.ok) {
+        setFlightInfo(r.data)
+      } else {
+        setPnr('')
+        setFlightInfo(null)
+      }
     })
     return () => {
       cancelled = true
     }
   }, [pnr])
+
+  const layoverState = flightInfo?.state // 'full' | 'airside_only' | 'caution'
+
+  const visible = useMemo(() => {
+    if (!flightInfo) return []
+    if (layoverState === 'full') return items
+    if (layoverState === 'airside_only')
+      return category === 'hotel' ? items.filter((i) => i.zone === 'airside') : []
+    return []
+  }, [items, flightInfo, layoverState, category])
+
+  // Keep the selection valid: first allowed option, or none
+  useEffect(() => {
+    setSelectedId((cur) =>
+      visible.some((i) => i.id === cur) ? cur : (visible[0]?.id ?? null)
+    )
+  }, [visible])
+
+  function emptyMessage() {
+    if (!pnr) return 'Enter your booking reference to see the options for your layover.'
+    if (!flightInfo) return 'Checking your booking…'
+    if (layoverState === 'caution')
+      return category === 'hotel'
+        ? 'Your layover is too short to book a hotel. Stay near your gate.'
+        : 'Your layover is too short to book a taxi. Stay near your gate.'
+    if (layoverState === 'airside_only' && category === 'taxi')
+      return 'Airport taxis need 2 hours or more of free time. With your layover only airside options are available.'
+    return copy.empty
+  }
 
   async function handlePnrSubmit(e) {
     e.preventDefault()
@@ -160,6 +194,8 @@ export default function AddonBookingPage({ category }) {
                 setPnr('')
                 setPnrInput('')
                 setFlightInfo(null)
+                setSelectedId(null)
+                setError('')
               }}
               className="text-xs font-semibold text-red-700 underline"
             >
@@ -173,11 +209,13 @@ export default function AddonBookingPage({ category }) {
         <h2 className="text-lg font-semibold">Available options</h2>
         {loading ? (
           <p className="mt-3 text-sm text-stone-600">Loading options…</p>
-        ) : items.length === 0 ? (
-          <p className="mt-3 rounded-md border border-stone-300 bg-white p-4 text-sm text-stone-600">{copy.empty}</p>
+        ) : visible.length === 0 ? (
+          <p className="mt-3 rounded-md border border-stone-300 bg-white p-4 text-sm text-stone-600">
+            {emptyMessage()}
+          </p>
         ) : (
           <ul className="mt-3 space-y-3">
-            {items.map((item) => {
+            {visible.map((item) => {
               const checked = selectedId === item.id
               return (
                 <li key={item.id}>
